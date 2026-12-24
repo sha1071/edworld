@@ -107,7 +107,11 @@ cbuffer clouds : register(b4)
   float cloud_rossby_before;
   float cloud_weather_fade;
   float cloud_noise_shift;  // the steps' start moved each frame (clouds_noise_time), 0..1
-  float cloud_spare;
+  float edp_shadow;        // edworld+: clouds_shadow, the shadow's most
+  float edp_shadow_reach;  // clouds_shadow_reach, in the layer's heights
+  float edp_air;           // clouds_air, the air's thickness times the kind's
+  float edp_air_light;     // clouds_air_light
+  float edp_spare;
   };
 
 Texture2D<float> scene_depth : register(t0);
@@ -1136,8 +1140,6 @@ static const float air_from_m = 25000.f;
 static const float air_to_m = 90000.f;
 static const float near_from_m = 40.f;
 static const float near_to_m = 150.f;
-static const float shadow_most = 0.6f;
-static const float shadow_reach = 2.5f;     // the way toward the sun looked along, in layer's heights
 static const float shadow_edge_most = 5.f;  // the fine shape's sharpness at most for the shadow: soft edges
 static const int shadow_looks = 6;
 
@@ -1174,7 +1176,7 @@ float cloud_shadow(float3 g, float3 centre, float3 sun, float jitter)
     s_in = -b + sqrt(max(b * b - (gr * gr - bottom * bottom), 0.f));
   // a low sun's way crosses the layer over many times its height and met a cloud nearly everywhere (2026-12-24, all
   // the ground shaded): the clouds over the ground alone, at most shadow_reach times the layer's height
-  s_out = min(s_out, s_in + shadow_reach * (top - bottom));
+  s_out = min(s_out, s_in + edp_shadow_reach * (top - bottom));
   if(s_out <= s_in)
     return 0.f;
   // the swirls and the weather once, at the middle of that way (clouds_along: once a ray)
@@ -1245,7 +1247,7 @@ float cloud_shadow(float3 g, float3 centre, float3 sun, float jitter)
   od *= span / (top - bottom) * cloud_density;
   float layer_opacity = lerp(cloud_opacity, cloud_kind_opacity, kind);
   float game_fade = cloud_game_fade >= 0.5f ? frame_rows[126].z : 1.f;
-  return shadow_most * (1.f - exp(-od)) * saturate(sun_up * 6.f) * layer_opacity * game_fade;
+  return edp_shadow * (1.f - exp(-od)) * saturate(sun_up * 6.f) * layer_opacity * game_fade;
   }
 
 // the clouds (premultiplied) with the air before them, over the ground the clouds' shadow and the air before it
@@ -1269,13 +1271,13 @@ float4 air_along(ps_in input, float3 ray, float3 centre, float4 clouds, float cl
   float grey = dot(tint, float3(0.3f, 0.59f, 0.11f));
   float3 air_tint = max(lerp(grey.xxx, tint, air_tint_gain), 0.f);
   float lobe = min(henyey_greenstein(dot(ray, sun), air_g), 4.f);
-  float3 air_light = frame_rows[292].xyz * air_tint * frame_rows[90].y * day * (air_ambient + air_sun * lobe) * lerp(0.3f, 1.f, thick);
+  float3 air_light = frame_rows[292].xyz * air_tint * frame_rows[90].y * day * (air_ambient + air_sun * lobe) * lerp(0.3f, 1.f, thick) * edp_air_light;
 
   // the air before the clouds, where they stand along the ray
   if(clouds.a > 0.f && cloud_t > 0.f && !shadow_debug)
     {
     float3 at = ray * cloud_t - centre;
-    float before = air_most * low * (1.f - exp(-air_depth(cloud_t, eye_h, length(at) - planet, H, clear_m)));
+    float before = air_most * low * (1.f - exp(-edp_air * air_depth(cloud_t, eye_h, length(at) - planet, H, clear_m)));
     clouds.rgb = lerp(clouds.rgb, air_light * clouds.a, before);
     }
 
@@ -1294,12 +1296,12 @@ float4 air_along(ps_in input, float3 ray, float3 centre, float4 clouds, float cl
     return clouds;
   float3 g = ray * t - centre;
   float jitter = frac(blue_noise.Load(int3(uint2(input.pos.xy) & 63u, 0)) + cloud_noise_shift);
-  float shade = near * cloud_shadow(g, centre, sun, jitter);
+  float shade = edp_shadow > 0.f ? near * cloud_shadow(g, centre, sun, jitter) : 0.f;
   float behind = 1.f - clouds.a;
   if(shadow_debug)
     return float4(clouds.rgb + behind * float3(shade * 0.8f, 0.f, 0.f), 1.f - behind * (1.f - shade));
   // over the ground's own point: a valley's air no denser than a plateau's
-  float haze = air_most * low * near * (1.f - exp(-air_depth(t, eye_r - length(g), 0.f, H, clear_m)));
+  float haze = air_most * low * near * (1.f - exp(-edp_air * air_depth(t, eye_r - length(g), 0.f, H, clear_m)));
   return float4(clouds.rgb + behind * haze * air_light, 1.f - behind * (1.f - haze) * (1.f - shade));
   }
 
