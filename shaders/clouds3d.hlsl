@@ -349,6 +349,31 @@ float weather_at(float3 ground_dir, float3 middle_dir, float3 seed, float3 sun_m
   return lerp(weather_for(cloud_rossby_before, ground_dir, middle_dir, seed, sun_model), now, cloud_weather_fade);
   }
 
+// edworld+ (fork sha1071/edworld): the light of the clouds. How much of the sun's light the clouds toward it take
+// (their optical depth on the way to the sun, times this), the sky's light every cloud gets on top of the sun's
+// (lighter at the tops), and the phase: how much more light a cloud sends on toward the eye near the sun's way
+static const float light_absorb = 1.1f;
+static const float cloud_ambient = 0.28f;
+static const float phase_forward = 0.55f;  // Henyey-Greenstein g of the forward lobe (the silver lining)
+static const float phase_back = -0.2f;     // g of the backward lobe
+static const float phase_back_share = 0.3f;
+static const float phase_amount = 0.6f;    // 0: no phase (as before), 1: all of it
+static const float top_erosion = 0.12f;    // the tops narrower than the floors: cumulus, not columns
+static const float floor_sharpness = 10.f; // the floor's fade, 5 before: flatter floors
+
+// Henyey-Greenstein, relative to an even scattering (1 everywhere)
+float henyey_greenstein(float c, float g)
+  {
+  float g2 = g * g;
+  return (1.f - g2) / pow(max(1.f + g2 - 2.f * g * c, 1e-4f), 1.5f);
+  }
+
+float cloud_phase(float c)
+  {
+  float p = lerp(henyey_greenstein(c, phase_forward), henyey_greenstein(c, phase_back), phase_back_share);
+  return lerp(1.f, min(p, 4.f), phase_amount);
+  }
+
 float4 clouds_along(ps_in input, float3 ray, float3 centre)
   {
   float planet = frame_rows[126].x;
@@ -422,6 +447,7 @@ float4 clouds_along(ps_in input, float3 ray, float3 centre)
   float inverse_square = 1.f / dot(object_rows[9].xyz, object_rows[9].xyz);
   float3 sun = -frame_rows[290].xyz;
   float edge = 0.62f - 0.3f * layer_cover;
+  float phase = cloud_phase(dot(ray, sun));
 
   // the swirls of the weather change slowly: worked out once for the ray. Not from the middle of its way through the
   // layer, which jumps at the limb and as the eye enters the layer, and the whole shape with it
@@ -526,10 +552,10 @@ float4 clouds_along(ps_in input, float3 ray, float3 centre)
     // a storm's clouds as before the weather: a storm in a clear band keeps its mass, one in an overcast band no more
     float stormy = saturate(inner * 1.5f);
     float step_edge = edge + weather_shift * stormy;
-    float most = head + 0.21875f - step_edge + wall;
+    float most = head + 0.21875f - step_edge + wall - top_erosion * height;
     if(most + (layer_detail > 0.f && most > -0.2f ? detail_most * near : 0.f) <= 0.f)
       continue;
-    float shape = fbm_tail(place, head) - step_edge + wall;
+    float shape = fbm_tail(place, head) - step_edge + wall - top_erosion * height;
     if(inner > 0.01f)  // a storm's finer texture, wound with it
       shape += (fbm(dir * 20.f + seed, 3) - 0.44f) * 0.6f * inner;
     float sharpness = 2.5f;
@@ -549,7 +575,7 @@ float4 clouds_along(ps_in input, float3 ray, float3 centre)
     // column on the coldest kinds, reach down to 0.3 x 0.55)
     float reach = max(lerp(1.f, (0.3f + 0.7f * saturate(shape * 4.f)) * cloud_kind_lean, dome * (1.f - stormy)), 1e-3f);
     profile_height /= reach;
-    float profile = saturate(profile_height * 5.f) * saturate((1.f - profile_height) * 2.5f) / reach;
+    float profile = saturate(profile_height * floor_sharpness) * saturate((1.f - profile_height) * 2.5f) / reach;
     if(tower > 1.f && height * tower >= 1.f && inner < 0.3f)
       profile = 0.f;
     float density = saturate(shape * sharpness);
@@ -578,9 +604,20 @@ float4 clouds_along(ps_in input, float3 ray, float3 centre)
         ++own_age;
         own = lerp(1.f, own_held, saturate(inner * 4.f));
         }
-      // the tops catch the sun, the undersides are in the shade of what is above them
-      float shade = lerp(0.35f, 1.f, height);
-      light += clear * taken * day * shade * own;
+      // edworld+: the sun's light through the clouds toward it, three looks along its way (two octaves each, as the
+      // storms' own shadow), on the cloudy steps that still show; the sky's light on top of it, so a floor is grey,
+      // not black, and the phase toward the sun
+      float sun_t = 1.f;
+      if(taken > 0.02f && clear > 0.03f)
+        {
+        float span = top - bottom;
+        float od = storm_density(from_centre + sun * span * 0.08f, bottom, top, kind, tower, seed, warp, edge, wind_angle, shape_scale, weather_shift) * 0.16f
+                   + storm_density(from_centre + sun * span * 0.25f, bottom, top, kind, tower, seed, warp, edge, wind_angle, shape_scale, weather_shift) * 0.25f
+                   + storm_density(from_centre + sun * span * 0.6f, bottom, top, kind, tower, seed, warp, edge, wind_angle, shape_scale, weather_shift) * 0.45f;
+        sun_t = exp(-od * cloud_density * light_absorb);
+        }
+      float sky = cloud_ambient * lerp(0.55f, 1.f, height) * saturate(dot(normal, sun) * 0.5f + 0.6f);
+      light += clear * taken * (day * sun_t * phase * own + sky);
       clear *= 1.f - taken;
       if(clear < 0.01f)
         break;
