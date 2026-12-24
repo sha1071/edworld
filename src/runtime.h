@@ -240,6 +240,16 @@ namespace edworld
     /// day side under the star for a slow turn, bands by latitude and patches for a faster one); 1 = as the design
     /// gives, 0 = none, 2 = twice as strong
     float clouds_weather{1.f};
+    ///\brief edworld+ (fork sha1071/edworld): how much of the star's light the clouds' shadow takes from the ground at
+    /// most, 0 = no shadow
+    float clouds_shadow{0.6f};
+    ///\brief edworld+: how far toward the sun the shadow looks through the layer, in the layer's heights (a low sun's
+    /// way met a cloud nearly everywhere)
+    float clouds_shadow_reach{2.5f};
+    ///\brief edworld+: how thick the air between the eye and the ground or the clouds, times the kind's; 0 = none
+    float clouds_air{1.f};
+    ///\brief edworld+: how bright that air, times as designed
+    float clouds_air_light{1.f};
     ///\brief (PoC, the aurora's design v1, 2026-11-15) the aurora over the night side of a planet whose kind is known:
     /// its colours by the kind, its strength by the star's class and the planet's own field (a guess from its size and
     /// turn), how stormy by the time; 0 = none
