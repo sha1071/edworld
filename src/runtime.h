@@ -240,9 +240,9 @@ namespace edworld
     /// day side under the star for a slow turn, bands by latitude and patches for a faster one); 1 = as the design
     /// gives, 0 = none, 2 = twice as strong
     float clouds_weather{1.f};
-    ///\brief edworld+ (fork sha1071/edworld): how much of the star's light the clouds' shadow takes from the ground at
-    /// most, 0 = no shadow
-    float clouds_shadow{0.6f};
+    ///\brief edworld+ (fork sha1071/edworld): how dark the clouds' shadow on the ground, 0 = none, 1 = as the clouds'
+    /// density gives, up to 5 (darker, at most 92 % of the star's light taken)
+    float clouds_shadow{2.f};
     ///\brief edworld+: how far toward the sun the shadow looks through the layer, in the layer's heights (a low sun's
     /// way met a cloud nearly everywhere)
     float clouds_shadow_reach{2.5f};
