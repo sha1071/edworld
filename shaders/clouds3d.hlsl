@@ -434,9 +434,9 @@ float4 clouds_along(ps_in input, float3 ray, float3 centre, out float cloud_t)
   // the game's own fade of its atmosphere's shell: on the way in the clouds faded out for a moment with it, where the
   // game changes the planet's detail (2026-11-08, about 8.3 Mm out)
   float game_fade = cloud_game_fade >= 0.5f ? frame_rows[126].z : 1.f;
-  if(cloud_debug >= 1.5f)
+  if(cloud_debug >= 1.5f && cloud_debug < 2.5f)
     return float4(0.8f * (1.f - saturate(frame_rows[126].z)), 0.8f * saturate(frame_rows[126].z), 0.f, 0.8f);
-  if(cloud_debug >= 0.5f)
+  if(cloud_debug >= 0.5f && cloud_debug < 1.5f)
     return float4(0.6f, 0.f, 0.6f, 0.6f);
 
   // near and far are the same shape: from afar only fewer steps and no fine shape, which is out of its reach there
@@ -1117,16 +1117,17 @@ float4 snow_along(ps_in input, float3 ray, float3 centre)
   }
 
 // edworld+ (fork sha1071/edworld): the air and the clouds' shadow on the ground. The ground's point of each pixel from
-// the scene's depth; from it, the clouds toward the sun (the shape of the storms' own shadow, storm_density, two
-// octaves) dim the ground by the light they take (shadow_most at the most: the sky's light stays). The air between the
-// eye and the ground or the clouds: denser near the mean radius (a scale height), its depth the integral of
-// exp(-h / H) along the way, h going straight from the eye's height to the far point's; seen e times less through
-// air_clear_m at the mean radius. Its light: the star's, in the kind's clouds' colour taken further, the sky's share and
-// a forward lobe toward the star, none at night. Near the eye (the ship) none, and none from high over the planet,
-// where the game's own shell of the atmosphere draws it
-static const float air_scale_height = 7000.f;
-static const float air_clear_m = 30000.f;
-static const float air_most = 0.85f;
+// the scene's depth; from it, shadow_looks looks toward the sun through the layer, each the density clouds_along gives
+// there (the large shape, the storms, the weather, and the fine shape near the eye: the shadow is that of the clouds
+// seen); the ground dimmed by the light they take, shadow_most at the most (the sky's light stays). The air between the
+// eye and the ground or the clouds: denser low (a scale height), its depth the integral of exp(-h / H) along the way,
+// h going straight from the eye's height to the far point's, over the ground's point for the ground and over the mean
+// radius (never under it) for the clouds. How thick: by the kind's clouds' opacity (from its typical pressure, 0.3 for
+// the thin kinds), a known kind's scale height from its layer; its light dimmer in a thin air, where the sky is black.
+// None near the eye (the ship), none from high over the planet, where the game's own shell of the atmosphere draws it.
+// clouds_debug 3: the shadow alone, red
+static const float air_clear_m = 25000.f;  // seen e times less through this in the thickest air
+static const float air_most = 0.8f;
 static const float air_ambient = 0.24f;
 static const float air_sun = 0.14f;
 static const float air_g = 0.6f;
@@ -1135,24 +1136,23 @@ static const float air_from_m = 25000.f;
 static const float air_to_m = 90000.f;
 static const float near_from_m = 40.f;
 static const float near_to_m = 150.f;
-static const float shadow_most = 0.7f;
-static const int shadow_looks = 4;
+static const float shadow_most = 0.75f;
+static const int shadow_looks = 6;
 
-// the air's depth along a way of t metres, from a height h0 to h1 over the mean radius
-float air_depth(float t, float h0, float h1)
+// the air's depth along a way of t metres, from a height h0 to h1 (never under 0), at a scale height H
+float air_depth(float t, float h0, float h1, float H, float clear_m)
   {
-  h0 = max(h0, -air_scale_height);
-  h1 = max(h1, -air_scale_height);
-  float e0 = exp(-h0 / air_scale_height);
-  float e1 = exp(-h1 / air_scale_height);
+  h0 = max(h0, 0.f);
+  h1 = max(h1, 0.f);
+  float e0 = exp(-h0 / H);
+  float e1 = exp(-h1 / H);
   float dh = h1 - h0;
-  float mean = abs(dh) > 1.f ? air_scale_height * (e0 - e1) / dh : e0;
-  return t * mean / air_clear_m;
+  float mean = abs(dh) > 1.f ? H * (e0 - e1) / dh : e0;
+  return t * mean / clear_m;
   }
 
-// how much of the star's light the clouds take from a point g (from the planet's centre, the world's axes); the
-// layer's large shape as clouds_along has it, its swirls and weather worked out at the middle of the way to the sun
-float cloud_shadow(float3 g, float3 sun, float jitter)
+// how much of the star's light the clouds take from a point g (from the planet's centre, the world's axes)
+float cloud_shadow(float3 g, float3 centre, float3 sun, float jitter)
   {
   float planet = frame_rows[126].x;
   float kind = abs(planet - cloud_kind_radius) < 4.f ? cloud_kind_weight : 0.f;
@@ -1172,6 +1172,7 @@ float cloud_shadow(float3 g, float3 sun, float jitter)
     s_in = -b + sqrt(max(b * b - (gr * gr - bottom * bottom), 0.f));
   if(s_out <= s_in)
     return 0.f;
+  // the swirls and the weather once, at the middle of that way (clouds_along: once a ray)
   float3 mid = g + sun * (0.5f * (s_in + s_out));
   float3 mid_dir = normalize(object_rows[9].xyz * mid.x + object_rows[10].xyz * mid.y + object_rows[11].xyz * mid.z);
   float3 seed = frac(planet / float3(977.f, 1543.f, 2111.f)) * 50.f;
@@ -1193,12 +1194,50 @@ float cloud_shadow(float3 g, float3 sun, float jitter)
     weather_shift = cloud_weather * weather_at(mid_dir, middle_dir, seed, sun_model) * kind;
     edge -= weather_shift;
     }
+  float layer_detail = lerp(cloud_detail, cloud_kind_detail, kind);
+  float detail_size = lerp(cloud_detail_size, cloud_kind_detail_size > 0.f ? cloud_kind_detail_size * grow : cloud_detail_size, kind);
+  float dome = cloud_kind_lean > 0.f ? kind : 0.f;
+  float eye_height = length(centre) / planet - 1.f;
+  float near_weight = cloud_mode >= 1.5f ? 0.f : cloud_mode >= 0.5f ? 1.f : 1.f - smoothstep(cloud_near_from, cloud_near_to, eye_height);
   float span = (s_out - s_in) / shadow_looks;
   float od = 0.f;
-  [unroll]
+  [loop]
   for(int k = 0; k != shadow_looks; ++k)
-    od += storm_density(g + sun * (s_in + span * (k + jitter)), bottom, top, kind, tower, seed, warp, edge, wind_angle, shape_scale, weather_shift);
-  od *= span / (top - bottom) * cloud_density * light_absorb;
+    {
+    float3 p = g + sun * (s_in + span * (k + jitter));
+    float r = length(p);
+    float height = saturate((r - bottom) / (top - bottom));
+    float3 dir = normalize(object_rows[9].xyz * p.x + object_rows[10].xyz * p.y + object_rows[11].xyz * p.z);
+    float eye = 1.f, wall = 0.f, inner = 0.f, wallness = 0.f;
+    float3 inward = 0.f;
+    dir = storms(dir, kind, height, eye, wall, inner, wallness, inward, all_storms);
+    float3 place = blown(dir, wind_angle * lerp(cloud_wind_low, cloud_wind_high, height)) * shape_scale + seed + warp * 3.5f + float3(0.f, height * 0.4f, 0.f);
+    float stormy = saturate(inner * 1.5f);
+    float step_edge = edge + weather_shift * stormy;
+    float head = fbm_head(place);
+    float shape = fbm_tail(place, head) - step_edge + wall - top_erosion * height;
+    float sharpness = 2.5f;
+    // the fine shape as near the eye as clouds_along draws it (p + centre: from the eye)
+    float near = saturate(1.f - length(p + centre) / cloud_detail_range) * near_weight;
+    if(layer_detail > 0.f && near > 0.f && shape > -0.2f)
+      {
+      float3 fine = blown(dir, mean_angle) * (r / detail_size) + seed;
+      shape += ((fbm(fine, 3) - 0.44f) * layer_detail - cloud_detail_gap) * near;
+      sharpness = lerp(2.5f, cloud_detail_edge, near);
+      }
+    if(shape <= 0.f)
+      continue;
+    float low = min(height * tower, 1.f);
+    float profile_height = lerp(low, height, stormy);
+    float reach = max(lerp(1.f, (0.3f + 0.7f * saturate(shape * 4.f)) * cloud_kind_lean, dome * (1.f - stormy)), 1e-3f);
+    profile_height /= reach;
+    float profile = saturate(profile_height * floor_sharpness) * saturate((1.f - profile_height) * 2.5f) / reach;
+    if(tower > 1.f && height * tower >= 1.f && inner < 0.3f)
+      profile = 0.f;
+    float density = saturate(shape * sharpness);
+    od += density * density * profile * eye * lerp(tower, 1.f, stormy);
+    }
+  od *= span / (top - bottom) * cloud_density;
   float layer_opacity = lerp(cloud_opacity, cloud_kind_opacity, kind);
   float game_fade = cloud_game_fade >= 0.5f ? frame_rows[126].z : 1.f;
   return shadow_most * (1.f - exp(-od)) * saturate(sun_up * 6.f) * layer_opacity * game_fade;
@@ -1212,21 +1251,26 @@ float4 air_along(ps_in input, float3 ray, float3 centre, float4 clouds, float cl
   float eye_r = length(centre);
   float eye_h = eye_r - planet;
   float low = 1.f - smoothstep(air_from_m, air_to_m, eye_h);
-  if(low <= 0.f)
+  bool shadow_debug = cloud_debug >= 2.5f;
+  if(low <= 0.f && !shadow_debug)
     return clouds;
   float3 sun = -frame_rows[290].xyz;
+  // how thick the air: a known kind by its clouds' opacity (0.3 thin .. 0.98), any other planet a thin one
+  float thick = lerp(0.15f, saturate((cloud_kind_opacity - 0.25f) / 0.75f), kind);
+  float clear_m = air_clear_m / max(thick, 0.08f);
+  float H = lerp(7000.f, clamp(cloud_kind_bottom * planet, 2000.f, 15000.f), kind);
   float day = saturate(dot(-centre / eye_r, sun) * 3.f + 0.3f);
   float3 tint = lerp(float3(1.f, 1.f, 1.f), float3(cloud_tint_r, cloud_tint_g, cloud_tint_b), kind);
   float grey = dot(tint, float3(0.3f, 0.59f, 0.11f));
   float3 air_tint = max(lerp(grey.xxx, tint, air_tint_gain), 0.f);
   float lobe = min(henyey_greenstein(dot(ray, sun), air_g), 4.f);
-  float3 air_light = frame_rows[292].xyz * air_tint * frame_rows[90].y * day * (air_ambient + air_sun * lobe);
+  float3 air_light = frame_rows[292].xyz * air_tint * frame_rows[90].y * day * (air_ambient + air_sun * lobe) * lerp(0.3f, 1.f, thick);
 
   // the air before the clouds, where they stand along the ray
-  if(clouds.a > 0.f && cloud_t > 0.f)
+  if(clouds.a > 0.f && cloud_t > 0.f && !shadow_debug)
     {
     float3 at = ray * cloud_t - centre;
-    float before = air_most * low * (1.f - exp(-air_depth(cloud_t, eye_h, length(at) - planet)));
+    float before = air_most * low * (1.f - exp(-air_depth(cloud_t, eye_h, length(at) - planet, H, clear_m)));
     clouds.rgb = lerp(clouds.rgb, air_light * clouds.a, before);
     }
 
@@ -1244,10 +1288,13 @@ float4 air_along(ps_in input, float3 ray, float3 centre, float4 clouds, float cl
   if(!(t > 0.f) || near <= 0.f)
     return clouds;
   float3 g = ray * t - centre;
-  float haze = air_most * low * near * (1.f - exp(-air_depth(t, eye_h, length(g) - planet)));
   float jitter = frac(blue_noise.Load(int3(uint2(input.pos.xy) & 63u, 0)) + cloud_noise_shift);
-  float shade = near * cloud_shadow(g, sun, jitter);
+  float shade = near * cloud_shadow(g, centre, sun, jitter);
   float behind = 1.f - clouds.a;
+  if(shadow_debug)
+    return float4(clouds.rgb + behind * shade * 0.8f, 1.f - behind * (1.f - shade));
+  // over the ground's own point: a valley's air no denser than a plateau's
+  float haze = air_most * low * near * (1.f - exp(-air_depth(t, eye_r - length(g), 0.f, H, clear_m)));
   return float4(clouds.rgb + behind * haze * air_light, 1.f - behind * (1.f - haze) * (1.f - shade));
   }
 
