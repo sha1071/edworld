@@ -46,6 +46,8 @@ float4 ps_main(ps_in input) : SV_TARGET
   float depth = scene_depth.Load(int3(clamp(int2(input.pos.xy), 0, full_max), 0));
   float4 sum = 0.f;
   float weights = 0.f;
+  float best_apart = 1e30f;
+  float4 best = 0.f;
   [unroll]
   for(int k = 0; k != 9; ++k)
     {
@@ -60,6 +62,15 @@ float4 ps_main(ps_in input) : SV_TARGET
     float w = (near + 1e-3f) / (1e-3f + apart);
     sum += near_clouds[k] * w;
     weights += w;
+    if(apart < best_apart)
+      {
+      best_apart = apart;
+      best = near_clouds[k];
+      }
     }
+  // edworld+: at an edge where none of the nine stands at this pixel's depth (a thin ridge before far ground), the
+  // average still took some of the far ground's air: the nearest in depth alone
+  if(best_apart > 0.02f)
+    return best;
   return sum / weights;
   }
