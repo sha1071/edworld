@@ -1,0 +1,74 @@
+# Build on Windows (GitHub's windows-2022 image): clang-cl and the LLVM tools, the Windows SDK's fxc.exe run directly
+# (no wine), MSVC and the SDK joined in one /winsysroot directory as the toolchain expects. Each push to main
+# replaces the "dev" pre-release with the new DLLs.
+name: build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: edplugin_common at the pinned commit, fxc without wine
+        shell: pwsh
+        run: |
+          $pin = (Get-Content edplugin_common.commit -TotalCount 1).Trim()
+          git clone https://github.com/arturbac/edplugin_common.git edplugin_common
+          git -C edplugin_common checkout $pin
+          $f = 'edplugin_common/cmake/edplugin_common.cmake'
+          $t = Get-Content $f -Raw
+          $t = $t.Replace('find_program(EDPLUGIN_COMMON_WINE wine REQUIRED)', '')
+          $t = $t.Replace('"${EDPLUGIN_COMMON_WINE}" "${EDPLUGIN_COMMON_FXC}"', '"${EDPLUGIN_COMMON_FXC}"')
+          $t = $t.Replace('"Z:${source}"', '"${source}"')
+          Set-Content $f $t -NoNewline
+          git -C edplugin_common diff --stat
+
+      - name: MSVC and the Windows SDK in one directory, LLVM tools on the path
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          New-Item -ItemType Directory C:\winsysroot | Out-Null
+          New-Item -ItemType Junction -Path C:\winsysroot\VC -Target "$vs\VC" | Out-Null
+          New-Item -ItemType Junction -Path "C:\winsysroot\Windows Kits" -Target "${env:ProgramFiles(x86)}\Windows Kits" | Out-Null
+          $llvm = "$env:ProgramFiles\LLVM\bin"
+          New-Item -ItemType Directory C:\tools | Out-Null
+          if (-not (Test-Path "$llvm\llvm-ml64.exe")) { Copy-Item "$llvm\llvm-ml.exe" C:\tools\llvm-ml64.exe }
+          if (-not (Test-Path "$llvm\llvm-mt.exe")) {
+            $mt = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\mt.exe" | Sort-Object FullName | Select-Object -Last 1
+            Copy-Item $mt.FullName C:\tools\llvm-mt.exe
+          }
+          "$llvm" >> $env:GITHUB_PATH
+          "C:\tools" >> $env:GITHUB_PATH
+          python -m pip install --quiet ninja
+          & "$llvm\clang-cl.exe" --version
+
+      - name: Configure
+        shell: pwsh
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_TOOLCHAIN_FILE=edplugin_common/cmake/clang-cl-msvc-sdk.cmake
+          -DMSVC_ROOT=C:/winsysroot -DEDWORLD_TESTS=OFF -DEDPLUGIN_COMMON_TESTS=OFF
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build build --target edworld edworld_eht
+
+      - name: dev pre-release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Copy-Item build/edworld/edworld.dll edworld.dll
+          Copy-Item build/edworld_eht/edworld_eht.dll edworld_eht.dll
+          gh release delete dev --yes --cleanup-tag
+          gh release create dev edworld.dll edworld_eht.dll --prerelease --title "dev build" --notes "Build of $env:GITHUB_SHA" --target $env:GITHUB_SHA
