@@ -15,7 +15,7 @@
 
 namespace edworld
   {
-  inline constexpr std::size_t clouds_value_count{128u};
+  inline constexpr std::size_t clouds_value_count{132u};  // edworld+: 127..130 the shadow and the air
 
   ///\brief the planet the clouds are for, as read off the game (hooks.cc) or set by a test
   struct clouds_planet_t
@@ -85,6 +85,10 @@ namespace edworld
     s.clouds_haze = std::max(s.clouds_haze, 0.f);
     s.clouds_size_var = std::clamp(s.clouds_size_var, 0.f, 0.9f);
     s.clouds_weather = std::clamp(s.clouds_weather, 0.f, 2.f);
+    s.clouds_shadow = std::clamp(s.clouds_shadow, 0.f, 1.f);
+    s.clouds_shadow_reach = std::clamp(s.clouds_shadow_reach, 0.5f, 10.f);
+    s.clouds_air = std::clamp(s.clouds_air, 0.f, 10.f);
+    s.clouds_air_light = std::clamp(s.clouds_air_light, 0.f, 5.f);
     // as atmosphere_clouds and atmosphere_clouds_tinted take them: below 0 (and NaN) as 0, no top
     s.clouds_physics_intensity = s.clouds_physics_intensity > 0.f ? s.clouds_physics_intensity : 0.f;
     s.clouds_tint = s.clouds_tint > 0.f ? s.clouds_tint : 0.f;
@@ -136,6 +140,11 @@ namespace edworld
     v[31] = std::max(s.clouds_edge_band_px, 0.01f);
     v[32] = std::max(s.clouds_haze, 0.f);
     v[43] = std::clamp(s.clouds_size_var, 0.f, 0.9f);
+    // edworld+: the clouds' shadow and the air (live)
+    v[127] = std::clamp(s.clouds_shadow, 0.f, 1.f);
+    v[128] = std::clamp(s.clouds_shadow_reach, 0.5f, 10.f);
+    v[129] = std::clamp(s.clouds_air, 0.f, 10.f);
+    v[130] = std::clamp(s.clouds_air_light, 0.f, 5.f);
     // the flicker's phase, wound in double: the shader's float seconds lose the 8 Hz after hours (C23)
     v[91] = static_cast<float>(std::fmod(f.flicker_s * 50.265, 6.283185307179586));
     std::copy(f.snow.begin(), f.snow.end(), v.begin() + 112);
