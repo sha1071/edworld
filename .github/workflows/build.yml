@@ -49,18 +49,18 @@ jobs:
           }
           "$llvm" >> $env:GITHUB_PATH
           "C:\edtools" >> $env:GITHUB_PATH
-          python -m pip install --quiet ninja
+          "$vs\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja" >> $env:GITHUB_PATH
           & "$llvm\clang-cl.exe" --version
 
       - name: Configure
-        shell: pwsh
+        shell: cmd
         run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           -DCMAKE_TOOLCHAIN_FILE=edplugin_common/cmake/clang-cl-msvc-sdk.cmake
           -DMSVC_ROOT=C:/winsysroot -DEDWORLD_TESTS=OFF -DEDPLUGIN_COMMON_TESTS=OFF
 
       - name: Build
-        shell: pwsh
+        shell: cmd
         run: cmake --build build --target edworld edworld_eht
 
       - name: dev pre-release
