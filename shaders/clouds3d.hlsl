@@ -1140,6 +1140,7 @@ static const float air_from_m = 25000.f;
 static const float air_to_m = 90000.f;
 static const float near_from_m = 40.f;
 static const float near_to_m = 150.f;
+static const float shadow_darkest = 0.92f;  // the most of the star's light a shadow takes
 static const float shadow_edge_most = 5.f;  // the fine shape's sharpness at most for the shadow: soft edges
 static const int shadow_looks = 6;
 
@@ -1247,7 +1248,8 @@ float cloud_shadow(float3 g, float3 centre, float3 sun, float jitter)
   od *= span / (top - bottom) * cloud_density;
   float layer_opacity = lerp(cloud_opacity, cloud_kind_opacity, kind);
   float game_fade = cloud_game_fade >= 0.5f ? frame_rows[126].z : 1.f;
-  return edp_shadow * (1.f - exp(-od)) * saturate(sun_up * 6.f) * layer_opacity * game_fade;
+  // clouds_shadow scales the clouds' density for their shadow (2026-12-24: 1 too faint), the darkest shadow_darkest
+  return shadow_darkest * (1.f - exp(-od * edp_shadow * 2.5f * layer_opacity)) * saturate(sun_up * 6.f) * game_fade;
   }
 
 // the clouds (premultiplied) with the air before them, over the ground the clouds' shadow and the air before it
