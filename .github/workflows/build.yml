@@ -41,14 +41,14 @@ jobs:
           New-Item -ItemType Junction -Path C:\winsysroot\VC -Target "$vs\VC" | Out-Null
           New-Item -ItemType Junction -Path "C:\winsysroot\Windows Kits" -Target "${env:ProgramFiles(x86)}\Windows Kits" | Out-Null
           $llvm = "$env:ProgramFiles\LLVM\bin"
-          New-Item -ItemType Directory C:\tools | Out-Null
-          if (-not (Test-Path "$llvm\llvm-ml64.exe")) { Copy-Item "$llvm\llvm-ml.exe" C:\tools\llvm-ml64.exe }
+          New-Item -ItemType Directory C:\edtools | Out-Null
+          if (-not (Test-Path "$llvm\llvm-ml64.exe")) { Copy-Item "$llvm\llvm-ml.exe" C:\edtools\llvm-ml64.exe }
           if (-not (Test-Path "$llvm\llvm-mt.exe")) {
             $mt = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\mt.exe" | Sort-Object FullName | Select-Object -Last 1
-            Copy-Item $mt.FullName C:\tools\llvm-mt.exe
+            Copy-Item $mt.FullName C:\edtools\llvm-mt.exe
           }
           "$llvm" >> $env:GITHUB_PATH
-          "C:\tools" >> $env:GITHUB_PATH
+          "C:\edtools" >> $env:GITHUB_PATH
           python -m pip install --quiet ninja
           & "$llvm\clang-cl.exe" --version
 
