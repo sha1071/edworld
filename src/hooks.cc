@@ -4991,7 +4991,7 @@ namespace edworld
       ID3D11DepthStencilState * volume_depth_state{};
       ID3D11Buffer * volume_params{};
       // the volume's parameters, the wind's seconds among them, written again for each draw
-      float volume_values[128]{};
+      float volume_values[clouds_value_count]{};
       std::uint64_t draws_made{};  ///< the volume's draws, for clouds_noise_time 2 without edupscale's jitter
       ULONGLONG wind_start{};
       ID3D11Texture2D * depth_copy{};
@@ -5258,7 +5258,7 @@ namespace edworld
       // edge, the haze) and 33..42 (the atmosphere's kind) are written again for each draw, as they change while the game
       // runs, 43 the lumps' size, 44..85 the storms, 86..91 the lumps by the layer and the weather, 92..111 the aurora,
       // 112..123 the snow, 124..127 the weather's R/L before the day was read and how far it has come in
-      float const values[128]{
+      float const values[clouds_value_count]{
         start_fields().clouds_bottom, start_fields().clouds_top, start_fields().clouds_cover, start_fields().clouds_light,
         clouds_steps_held(start_fields().clouds_steps), start_fields().clouds_density, start_fields().clouds_opacity, start_fields().clouds_top_gain,
         start_fields().clouds_min_light, start_fields().clouds_under_gain, start_fields().clouds_detail, start_fields().clouds_detail_size,
