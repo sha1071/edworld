@@ -1136,7 +1136,9 @@ static const float air_from_m = 25000.f;
 static const float air_to_m = 90000.f;
 static const float near_from_m = 40.f;
 static const float near_to_m = 150.f;
-static const float shadow_most = 0.75f;
+static const float shadow_most = 0.6f;
+static const float shadow_reach = 2.5f;     // the way toward the sun looked along, in layer's heights
+static const float shadow_edge_most = 5.f;  // the fine shape's sharpness at most for the shadow: soft edges
 static const int shadow_looks = 6;
 
 // the air's depth along a way of t metres, from a height h0 to h1 (never under 0), at a scale height H
@@ -1170,6 +1172,9 @@ float cloud_shadow(float3 g, float3 centre, float3 sun, float jitter)
   float s_in = 0.f;
   if(gr < bottom)
     s_in = -b + sqrt(max(b * b - (gr * gr - bottom * bottom), 0.f));
+  // a low sun's way crosses the layer over many times its height and met a cloud nearly everywhere (2026-12-24, all
+  // the ground shaded): the clouds over the ground alone, at most shadow_reach times the layer's height
+  s_out = min(s_out, s_in + shadow_reach * (top - bottom));
   if(s_out <= s_in)
     return 0.f;
   // the swirls and the weather once, at the middle of that way (clouds_along: once a ray)
@@ -1223,7 +1228,7 @@ float cloud_shadow(float3 g, float3 centre, float3 sun, float jitter)
       {
       float3 fine = blown(dir, mean_angle) * (r / detail_size) + seed;
       shape += ((fbm(fine, 3) - 0.44f) * layer_detail - cloud_detail_gap) * near;
-      sharpness = lerp(2.5f, cloud_detail_edge, near);
+      sharpness = lerp(2.5f, min(cloud_detail_edge, shadow_edge_most), near);
       }
     if(shape <= 0.f)
       continue;
@@ -1292,7 +1297,7 @@ float4 air_along(ps_in input, float3 ray, float3 centre, float4 clouds, float cl
   float shade = near * cloud_shadow(g, centre, sun, jitter);
   float behind = 1.f - clouds.a;
   if(shadow_debug)
-    return float4(clouds.rgb + behind * shade * 0.8f, 1.f - behind * (1.f - shade));
+    return float4(clouds.rgb + behind * float3(shade * 0.8f, 0.f, 0.f), 1.f - behind * (1.f - shade));
   // over the ground's own point: a valley's air no denser than a plateau's
   float haze = air_most * low * near * (1.f - exp(-air_depth(t, eye_r - length(g), 0.f, H, clear_m)));
   return float4(clouds.rgb + behind * haze * air_light, 1.f - behind * (1.f - haze) * (1.f - shade));
