@@ -69,6 +69,9 @@ edplugin_common_fxc("${gen}/clouds3d_vs.h" vs_5_0 vs_main g_clouds3d_vs "${CMAKE
 edplugin_common_fxc("${gen}/clouds3d_ps.h" ps_5_0 ps_main g_clouds3d_ps "${CMAKE_SOURCE_DIR}/shaders/clouds3d.hlsl" /O3)
 edplugin_common_fxc("${gen}/clouds_up_vs.h" vs_5_0 vs_main g_clouds_up_vs "${CMAKE_SOURCE_DIR}/shaders/clouds_up.hlsl" /O3)
 edplugin_common_fxc("${gen}/clouds_up_ps.h" ps_5_0 ps_main g_clouds_up_ps "${CMAKE_SOURCE_DIR}/shaders/clouds_up.hlsl" /O3)
+# edworld+: the picture before the clouds drawn small for the air's colour
+edplugin_common_fxc("${gen}/sky_grab_vs.h" vs_5_0 vs_main g_sky_grab_vs "${CMAKE_SOURCE_DIR}/shaders/sky_grab.hlsl" /O3)
+edplugin_common_fxc("${gen}/sky_grab_ps.h" ps_5_0 ps_main g_sky_grab_ps "${CMAKE_SOURCE_DIR}/shaders/sky_grab.hlsl" /O3)
 
 add_custom_command(
   OUTPUT "${gen}/list_font.h"
@@ -81,7 +84,7 @@ add_custom_command(
 add_custom_target(edworld_generated DEPENDS
   "${gen}/imgui_vs.h" "${gen}/imgui_ps.h" "${gen}/list_vs.h" "${gen}/list_ps.h" "${gen}/list_font.h"
   "${gen}/clouds_vs.h" "${gen}/clouds_ps.h" "${gen}/clouds3d_vs.h" "${gen}/clouds3d_ps.h"
-  "${gen}/clouds_up_vs.h" "${gen}/clouds_up_ps.h")
+  "${gen}/clouds_up_vs.h" "${gen}/clouds_up_ps.h" "${gen}/sky_grab_vs.h" "${gen}/sky_grab_ps.h")
 
 set(imgui "${CMAKE_SOURCE_DIR}/third_party/imgui")
 add_library(edworld_imgui OBJECT
