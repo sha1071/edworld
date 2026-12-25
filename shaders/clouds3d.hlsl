@@ -403,16 +403,45 @@ static const float floor_sharpness = 10.f;
 // edworld+ (2026-12-25): the light scattered many times (each octave ms_energy as strong, ms_attn as much taken), the
 // whole times ms_boost (more than 1: a cinematic glow, for the tests); the powder's darker edges (powder_k: how thin a
 // cloud still glows less), powder_amount of it; the sky's light times sky_ambient_gain in the sky's colour
-// edworld+ (2026-12-25): puffs near the eye (puffs_amount of them over the old fine shape): the large shape to a cover
-// (times puffs_cover_gain around a half), the floor's fade (puffs_floor), the weakest's top (puffs_top_least of the
-// layer), the gaps between them, how sharp their edges
-static const float puffs_amount = 0.f;  // off: from under a thick layer the puffs merged into one ceiling, at 6.6 ms (2026-12-25)
-static const float puffs_cover_gain = 2.5f;
-static const float puffs_floor = 12.f;
-static const float puffs_top_least = 0.3f;
-static const float puffs_gap = 0.02f;
-static const float puffs_cover_base = 0.75f;
-static const float puffs_sharpness = 6.f;
+// edworld+ (2026-12-25): cumulus near the eye, in place of the fine shape (cu_amount of them): a band cu_depth_m over
+// the floor whatever the layer's thickness (18 km for Methane, where any pattern through all of it merged into one
+// ceiling); cells about cu_spacing_m apart on the ground, the large shape's cover (times cu_cover_gain around
+// cu_cover_base) filling at most cu_fill of them; in each a dome, flat floor and rounded top, highest at its middle,
+// its edges worn by billows of cu_puff_m (cu_erode), cu_sharpness its edges
+static const float cu_amount = 1.f;
+static const float cu_depth_m = 2500.f;
+static const float cu_spacing_m = 5000.f;
+static const float cu_cover_gain = 2.5f;
+static const float cu_cover_base = 0.5f;
+static const float cu_fill = 0.55f;
+static const float cu_puff_m = 900.f;
+static const float cu_erode = 0.35f;
+static const float cu_sharpness = 8.f;
+static const float cu_opacity = 1.5f;
+static const float cu_band_margin = 1.15f;
+static const float cu_light_gain = 1.6f;  // their shadow toward the sun, deeper for the tests
+static const float cu_floor_sky = 0.3f;   // the sky's light at their floor, of their top's
+
+// edworld+ (2026-12-25): the cumulus field at a point (from the planet's centre, the view's frame): its signed shape
+// (inside over 0) for the cover there; the same as in clouds_along's march, for the light's looks toward the sun
+float cu_shape_at(float3 from_centre, float bottom, float cover, float3 seed, float mean_angle)
+  {
+  float3 turned = object_rows[9].xyz * from_centre.x + object_rows[10].xyz * from_centre.y + object_rows[11].xyz * from_centre.z;
+  float3 ground_at = blown(normalize(turned), mean_angle) * bottom;
+  float3 cell_p = ground_at / cu_spacing_m + seed;
+  float cell = noise_fast(cell_p) * 0.7f + noise_fast(cell_p * 2.03f + 7.1f) * 0.3f;
+  float lump = saturate((cell - (1.f - cover)) / max(cover, 0.05f));
+  float h_m = length(from_centre) - bottom;
+  float top_m = cu_depth_m * sqrt(lump);
+  float worn = billow((ground_at + float3(0.f, h_m, 0.f)) / cu_puff_m + seed * 3.f, 2) - 0.5f;
+  return (top_m - h_m) / cu_depth_m + worn * cu_erode - (lump > 0.f ? 0.f : 1.f);
+  }
+
+float cu_density_at(float3 from_centre, float bottom, float cover, float3 seed, float mean_angle)
+  {
+  float d = saturate(cu_shape_at(from_centre, bottom, cover, seed, mean_angle) * cu_sharpness);
+  return d * d * saturate((length(from_centre) - bottom) / 150.f);
+  }
 static const float ms_energy = 0.5f;
 static const float ms_attn = 0.4f;
 static const float ms_boost = 1.3f;
@@ -554,6 +583,25 @@ float4 clouds_along(ps_in input, float3 ray, float3 centre, out float cloud_t)
     edge -= weather_shift;
     }
 
+  // edworld+ (2026-12-25): under or in the layer near the ground, with the cumulus on and no storm about, only their band
+  // holds clouds near the eye: the steps go through it alone (from under it, up to its top, cu_band_margin over),
+  // all of them in a few km instead of the layer's 18, finer and cheaper
+  if(cu_amount > 0.f && near_weight > 0.99f && length(centre) < top)
+    {
+    float3 tr = (object_rows[9].xyz * ray.x + object_rows[10].xyz * ray.y + object_rows[11].xyz * ray.z) * inverse_square;
+    float3 tc = (object_rows[9].xyz * centre.x + object_rows[10].xyz * centre.y + object_rows[11].xyz * centre.z) * inverse_square;
+    uint storms_here = kind > 0.f ? storms_near_ray(normalize(tr * enter - tc), normalize(tr * leave - tc)) : 0u;
+    float band = bottom + cu_depth_m * cu_band_margin;
+    if(storms_here == 0u && miss < band * band)
+      {
+      float half_band = sqrt(band * band - miss);
+      enter = max(enter, along - half_band);
+      leave = min(leave, along + half_band);
+      if(leave <= enter)
+        return 0.f;
+      }
+    }
+
   // the steps follow the way's length through the layer: a step no longer than half the smallest lumps (the shape's
   // last octave, about a 118th of the radius), at the edge seen edge on many, across the layer few - at least the count
   // set for near or far, at most cloud_max_steps
@@ -622,22 +670,16 @@ float4 clouds_along(ps_in input, float3 ray, float3 centre, out float cloud_t)
     if(inner > 0.01f)  // a storm's finer texture, wound with it
       shape += (fbm(dir * 20.f + seed, 3) - 0.44f) * 0.6f * inner;
     float sharpness = 2.5f;
+    float cu_cover = 0.f;  // edworld+: the cumulus' cover at this step, for their light
     if(layer_detail > 0.f && near > 0.f && shape > -0.25f)
       {
       float3 fine = blown(dir, mean_angle) * (distance_to_centre / detail_size) + seed;
-      if(puffs_amount > 0.f)
+      if(cu_amount > 0.f)
         {
-        // edworld+ (2026-12-25): the large shape as a cover (where and how strongly), filled with rounded puffs of
-        // the fine size (billowing noise) eroded at their edges, gaps between them; a flat floor and a rounded top,
-        // higher where the cover is strong (cumulus), low flat sheets where it is weak
-        float cover = saturate(shape * puffs_cover_gain + puffs_cover_base);
-        float b = billow(fine, 3);
-        float puffs = saturate((b - (1.f - cover)) / max(cover, 0.05f));
-        float top_h = lerp(puffs_top_least, 1.f, cover);
-        float puff_profile = saturate(height * puffs_floor) * saturate((top_h - height) / max(top_h * 0.4f, 0.02f));
-        float puff_shape = puffs * puff_profile - puffs_gap;
-        shape = lerp(shape + ((fbm(fine, 3) - 0.44f) * layer_detail - cloud_detail_gap) * near, puff_shape, near * puffs_amount);
-        sharpness = lerp(2.5f, puffs_sharpness, near);
+        cu_cover = saturate(shape * cu_cover_gain + cu_cover_base) * cu_fill;
+        float cu_shape = cu_shape_at(from_centre, bottom, cu_cover, seed, mean_angle);
+        shape = lerp(shape + ((fbm(fine, 3) - 0.44f) * layer_detail - cloud_detail_gap) * near, cu_shape, near * cu_amount);
+        sharpness = lerp(2.5f, cu_sharpness, near);
         }
       else
         {
@@ -658,13 +700,15 @@ float4 clouds_along(ps_in input, float3 ray, float3 centre, out float cloud_t)
     float profile = saturate(profile_height * floor_sharpness) * saturate((1.f - profile_height) * 2.5f) / reach;
     if(tower > 1.f && height * tower >= 1.f && inner < 0.3f)
       profile = 0.f;
-    // edworld+: the puffs carry their own height's profile
-    profile = lerp(profile, saturate(profile * 4.f), near * puffs_amount * (1.f - stormy));
+    // edworld+: the cumulus carry their own floor and top
+    profile = lerp(profile, saturate((distance_to_centre - bottom) / 150.f), near * cu_amount * (1.f - stormy));
     float density = saturate(shape * sharpness);
     density *= density * profile * eye;
     if(density > 0.001f)
       {
       float optical = density * cloud_density * through * lerp(tower, 1.f, stormy);
+      // edworld+: a cumulus as thick for its own depth as the layer for its thickness, cu_opacity times
+      optical *= lerp(1.f, (top - bottom) / cu_depth_m * cu_opacity, near * cu_amount * (1.f - stormy));
       float taken = (1.f - exp(-optical)) * lerp(1.f, exp(-t / haze_length), hazed);
       float3 normal = from_centre / distance_to_centre;
       float day = saturate(dot(normal, sun) * 0.85f + 0.15f);
@@ -697,6 +741,15 @@ float4 clouds_along(ps_in input, float3 ray, float3 centre, out float cloud_t)
                    + storm_density(from_centre + sun * span * 0.25f, bottom, top, kind, tower, seed, warp, edge, wind_angle, shape_scale, weather_shift) * 0.25f
                    + storm_density(from_centre + sun * span * 0.6f, bottom, top, kind, tower, seed, warp, edge, wind_angle, shape_scale, weather_shift) * 0.45f;
         od_light = od * cloud_density * light_absorb;
+        // edworld+: in the cumulus their own field toward the sun, three looks, by metres as their march takes them
+        float cu_w = near * cu_amount * (1.f - stormy);
+        if(cu_w > 0.01f && cu_cover > 0.f)
+          {
+          float cu_od = cu_density_at(from_centre + sun * 300.f, bottom, cu_cover, seed, mean_angle) * 550.f
+                        + cu_density_at(from_centre + sun * 900.f, bottom, cu_cover, seed, mean_angle) * 800.f
+                        + cu_density_at(from_centre + sun * 2000.f, bottom, cu_cover, seed, mean_angle) * 1400.f;
+          od_light = lerp(od_light, cu_od * cloud_density * cu_opacity / cu_depth_m * light_absorb * cu_light_gain, cu_w);
+          }
         }
       // edworld+ (2026-12-25): the light scattered many times inside the cloud (octaves, each weaker, less taken and
       // rounder in its phase: the cores soft grey, not black), the powder's darker edges facing the light, and the
@@ -713,7 +766,10 @@ float4 clouds_along(ps_in input, float3 ray, float3 centre, out float cloud_t)
         }
       sun_ms *= ms_boost / (1.f + ms_energy + ms_energy * ms_energy);
       float powder = lerp(1.f - exp(-density * powder_k), 1.f, saturate(dot(ray, sun) * 0.5f + 0.5f));
-      float sky = cloud_ambient * lerp(0.55f, 1.f, height) * saturate(dot(normal, sun) * 0.5f + 0.6f);
+      // edworld+: in the cumulus the sky's light by the height in their own band: grey floors, bright tops
+      float cu_h = saturate((distance_to_centre - bottom) / cu_depth_m);
+      float sky_h = lerp(lerp(0.55f, 1.f, height), lerp(cu_floor_sky, 1.1f, cu_h), near * cu_amount * (1.f - stormy));
+      float sky = cloud_ambient * sky_h * saturate(dot(normal, sun) * 0.5f + 0.6f);
       light += clear * taken * day * sun_ms * lerp(1.f, powder, powder_amount) * own;
       sky_light += clear * taken * sky;
       t_sum += clear * taken * t;
