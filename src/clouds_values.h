@@ -15,7 +15,7 @@
 
 namespace edworld
   {
-  inline constexpr std::size_t clouds_value_count{132u};  // edworld+: 127..130 the shadow and the air
+  inline constexpr std::size_t clouds_value_count{132u};  // edworld+: 127..130 the shadow and the air, 131 the stars
 
   ///\brief the planet the clouds are for, as read off the game (hooks.cc) or set by a test
   struct clouds_planet_t
@@ -89,6 +89,7 @@ namespace edworld
     s.clouds_shadow_reach = std::clamp(s.clouds_shadow_reach, 0.5f, 10.f);
     s.clouds_air = std::clamp(s.clouds_air, 0.f, 10.f);
     s.clouds_air_light = std::clamp(s.clouds_air_light, 0.f, 5.f);
+    s.clouds_hide_stars = std::clamp(s.clouds_hide_stars, 0.f, 1.f);
     // as atmosphere_clouds and atmosphere_clouds_tinted take them: below 0 (and NaN) as 0, no top
     s.clouds_physics_intensity = s.clouds_physics_intensity > 0.f ? s.clouds_physics_intensity : 0.f;
     s.clouds_tint = s.clouds_tint > 0.f ? s.clouds_tint : 0.f;
@@ -145,6 +146,7 @@ namespace edworld
     v[128] = std::clamp(s.clouds_shadow_reach, 0.5f, 10.f);
     v[129] = std::clamp(s.clouds_air, 0.f, 10.f);
     v[130] = std::clamp(s.clouds_air_light, 0.f, 5.f);
+    v[131] = std::clamp(s.clouds_hide_stars, 0.f, 1.f);
     // the flicker's phase, wound in double: the shader's float seconds lose the 8 Hz after hours (C23)
     v[91] = static_cast<float>(std::fmod(f.flicker_s * 50.265, 6.283185307179586));
     std::copy(f.snow.begin(), f.snow.end(), v.begin() + 112);
