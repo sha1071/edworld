@@ -113,12 +113,15 @@ cbuffer clouds : register(b4)
   float edp_air_light;     // clouds_air_light
   float edp_hide_stars;    // clouds_hide_stars, how much thick clouds hide the bright stars behind them
   float edp_sky;           // 1 = sky_copy (t3) holds the picture before the clouds (hooks.cc copy_sky)
-  float3 edp_spare;
+  float edp_noise;         // edworld+: 1 = noise3d (t4, s0) holds the value noise (hooks.cc, the 3D noise)
+  float2 edp_spare;
   };
 
 Texture2D<float> scene_depth : register(t0);
 Texture2D<float> blue_noise : register(t2);  // 64x64, repeated: where each pixel's steps start
 Texture2D<float4> sky_copy : register(t3);   // edworld+: the picture before the clouds a quarter as wide and high, with its mips
+Texture3D<float> noise3d : register(t4);     // edworld+ (2026-12-25): noise() made once, every 32 whole points, 4 texels each
+SamplerState noise_wrap : register(s0);      // its filter, repeating
 
 struct vs_in
   {
@@ -180,24 +183,34 @@ float noise(float3 p)
   );
   }
 
+// edworld+ (2026-12-25): the same value noise read from noise3d, filtered, where hooks.cc made it: one fetch instead of
+// eight hashes. The clouds' octaves (fbm, fbm_head, fbm_tail, billow) take it; the aurora keeps noise()
+float noise_fast(float3 p)
+  {
+  [branch]
+  if(edp_noise > 0.5f)
+    return noise3d.SampleLevel(noise_wrap, p * (1.f / 32.f), 0.f);
+  return noise(p);
+  }
+
 // fbm(p, 5) in two parts: the first two octaves, then the last three. The last three add less than 0.21875 (noise is
 // under 1), so a point whose first two leave it that far under a cloud's edge is clear and needs no more
 float fbm_head(inout float3 p)
   {
-  float sum = 0.5f * noise(p);
+  float sum = 0.5f * noise_fast(p);
   p = p * 2.03f + 7.1f;
-  sum += 0.25f * noise(p);
+  sum += 0.25f * noise_fast(p);
   p = p * 2.03f + 7.1f;
   return sum;
   }
 
 float fbm_tail(float3 p, float sum)
   {
-  sum += 0.125f * noise(p);
+  sum += 0.125f * noise_fast(p);
   p = p * 2.03f + 7.1f;
-  sum += 0.0625f * noise(p);
+  sum += 0.0625f * noise_fast(p);
   p = p * 2.03f + 7.1f;
-  sum += 0.03125f * noise(p);
+  sum += 0.03125f * noise_fast(p);
   return sum;
   }
 
@@ -210,7 +223,7 @@ float billow(float3 p, int octaves)
   [loop]
   for(int i = 0; i != octaves; ++i)
     {
-    sum += amplitude * (1.f - abs(2.f * noise(p) - 1.f));
+    sum += amplitude * (1.f - abs(2.f * noise_fast(p) - 1.f));
     total += amplitude;
     p = p * 2.03f + 17.1f;
     amplitude *= 0.5f;
@@ -225,7 +238,7 @@ float fbm(float3 p, int octaves)
   [loop]
   for(int i = 0; i != octaves; ++i)
     {
-    sum += amplitude * noise(p);
+    sum += amplitude * noise_fast(p);
     p = p * 2.03f + 7.1f;
     amplitude *= 0.5f;
     }
