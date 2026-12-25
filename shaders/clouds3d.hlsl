@@ -1141,8 +1141,8 @@ static const float air_g = 0.6f;
 static const float air_tint_gain = 1.6f;
 static const float air_from_m = 25000.f;
 static const float air_to_m = 90000.f;
-static const float near_from_m = 40.f;
-static const float near_to_m = 150.f;
+static const float near_from_m = 0.5f;  // 40 m cut a clear disc round the camera out of a thick air (2026-12-25)
+static const float near_to_m = 2.f;
 static const float sky_over_horizon = 0.06f;  // where the air's colour is read, over the horizon
 static const uint sky_mip = 5u;               // the mip of sky_copy read (of a quarter of the picture: 128x128 of its pixels a texel)
 static const float sky_gain = 1.f;            // the sky's colour times this for the air
@@ -1337,13 +1337,15 @@ float4 air_along(ps_in input, float3 ray, float3 centre, float4 clouds, float cl
     return clouds;
   float t = (at_eye.z - scene * at_eye.w) / apart;
   float near = smoothstep(near_from_m, near_to_m, t);
-  if(!(t > shadow_near_from_m))
+  if(!(t > 0.f))
     return clouds;
   float3 g = ray * t - centre;
   // the looks toward the sun at the same places for every pixel: a jitter by pixel and frame showed as a crawling grain
   // on the ground (2026-12-25), the shadow is soft enough without it
   float jitter = 0.5f;
-  float shade = edp_shadow > 0.f ? smoothstep(shadow_near_from_m, shadow_near_to_m, t) * cloud_shadow(g, centre, sun, jitter) : 0.f;
+  // no cut near the eye: the game draws the near ground with a depth of its own, the distance found there far too short
+  // (all of it within a few metres), and a cut there left a lit disc round the camera (2026-12-25)
+  float shade = edp_shadow > 0.f ? cloud_shadow(g, centre, sun, jitter) : 0.f;
   float behind = 1.f - clouds.a;
   if(shadow_debug)
     return float4(clouds.rgb + behind * float3(shade * 0.8f, 0.f, 0.f), 1.f - behind * (1.f - shade));
