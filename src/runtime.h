@@ -250,6 +250,9 @@ namespace edworld
     float clouds_air{1.f};
     ///\brief edworld+: how bright that air, times as designed
     float clouds_air_light{1.f};
+    ///\brief edworld+ (dev): 1 = clouds3d.hlsl in edloader's config folder compiled again whenever it changes and the
+    /// clouds' shaders swapped while the game runs (the game's d3dcompiler_47.dll; errors in the log); 0 = the built-in
+    std::uint32_t clouds_dev_reload{0};
     ///\brief edworld+: how much thick clouds hide the stars behind them, 0 = as edworld (1..3 % came through), 1 = all
     float clouds_hide_stars{1.f};
     ///\brief (PoC, the aurora's design v1, 2026-11-15) the aurora over the night side of a planet whose kind is known:
