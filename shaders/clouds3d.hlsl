@@ -1130,7 +1130,7 @@ float4 snow_along(ps_in input, float3 ray, float3 centre)
 // the thin kinds), a known kind's scale height from its layer; its light dimmer in a thin air, where the sky is black.
 // None near the eye (the ship), none from high over the planet, where the game's own shell of the atmosphere draws it.
 // clouds_debug 3: the shadow alone, red
-static const float air_clear_m = 25000.f;  // seen e times less through this in the thickest air
+static const float air_clear_m = 125000.f;  // seen e times less through this in the thickest air (25 km: too thick, 2026-12-25)
 static const float air_most = 0.8f;
 static const float air_ambient = 0.24f;
 static const float air_sun = 0.14f;
@@ -1142,7 +1142,7 @@ static const float near_from_m = 40.f;
 static const float near_to_m = 150.f;
 static const float shadow_darkest = 0.92f;  // the most of the star's light a shadow takes
 static const float shadow_edge_most = 5.f;  // the fine shape's sharpness at most for the shadow: soft edges
-static const int shadow_looks = 6;
+static const int shadow_looks = 8;
 
 // the air's depth along a way of t metres, from a height h0 to h1 (never under 0), at a scale height H
 float air_depth(float t, float h0, float h1, float H, float clear_m)
@@ -1297,7 +1297,9 @@ float4 air_along(ps_in input, float3 ray, float3 centre, float4 clouds, float cl
   if(!(t > 0.f) || near <= 0.f)
     return clouds;
   float3 g = ray * t - centre;
-  float jitter = frac(blue_noise.Load(int3(uint2(input.pos.xy) & 63u, 0)) + cloud_noise_shift);
+  // the looks toward the sun at the same places for every pixel: a jitter by pixel and frame showed as a crawling grain
+  // on the ground (2026-12-25), the shadow is soft enough without it
+  float jitter = 0.5f;
   float shade = edp_shadow > 0.f ? near * cloud_shadow(g, centre, sun, jitter) : 0.f;
   float behind = 1.f - clouds.a;
   if(shadow_debug)
