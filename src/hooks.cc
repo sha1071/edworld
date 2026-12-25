@@ -47,7 +47,9 @@
 #include <cstring>
 #include <exception>
 #include <iterator>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <vector>
 #include "clouds3d_ps.h"
@@ -5416,6 +5418,193 @@ namespace edworld
       return ok;
       }
 
+    // edworld+ (fork sha1071/edworld), dev: clouds_dev_reload 1 = clouds3d.hlsl in edloader's config folder compiled
+    // again whenever it changes, on a thread of its own by the game's d3dcompiler_47.dll, and the volume's shaders
+    // swapped on the next draw; what does not compile is logged and the shaders in use kept
+    struct hot_shader_t
+      {
+      std::mutex lock;
+      bool busy{};
+      bool ready{};
+      std::vector<std::uint8_t> vs;
+      std::vector<std::uint8_t> ps;
+      std::string notes;
+      FILETIME seen{};
+      ULONGLONG next_look{};
+      };
+
+    auto hot_shader() noexcept -> hot_shader_t &
+      {
+      static hot_shader_t h;
+      return h;
+      }
+
+    using hot_compile_f = HRESULT(WINAPI *)(LPCVOID, SIZE_T, LPCSTR, D3D_SHADER_MACRO const *, ID3DInclude *, LPCSTR, LPCSTR,
+                                            UINT, UINT, ID3DBlob **, ID3DBlob **);
+
+    auto hot_shader_path() -> std::wstring
+      {
+      wchar_t dir[MAX_PATH]{};
+      DWORD const n{GetEnvironmentVariableW(L"EDLOADER_CONFIG_DIR", dir, MAX_PATH)};
+      if(n == 0u or n >= MAX_PATH)
+        return {};
+      return std::wstring{dir} + L"\\clouds3d.hlsl";
+      }
+
+    auto hot_compile(std::wstring path) noexcept -> void
+      {
+      std::vector<std::uint8_t> vs;
+      std::vector<std::uint8_t> ps;
+      std::string notes;
+      try
+        {
+        std::string source;
+        HANDLE const file{CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)};
+        if(file != INVALID_HANDLE_VALUE)
+          {
+          LARGE_INTEGER size{};
+          if(GetFileSizeEx(file, &size) and size.QuadPart > 0 and size.QuadPart < (16 << 20))
+            {
+            source.resize(static_cast<std::size_t>(size.QuadPart));
+            DWORD got{};
+            if(not ReadFile(file, source.data(), static_cast<DWORD>(source.size()), &got, nullptr) or got != static_cast<DWORD>(source.size()))
+              source.clear();
+            }
+          CloseHandle(file);
+          }
+        HMODULE const dll{source.empty() ? nullptr : LoadLibraryW(L"d3dcompiler_47.dll")};
+        auto const compile{dll ? reinterpret_cast<hot_compile_f>(reinterpret_cast<void *>(GetProcAddress(dll, "D3DCompile"))) : nullptr};
+        if(source.empty())
+          notes = "could not be read";
+        else if(not compile)
+          notes = "d3dcompiler_47.dll or its D3DCompile not found";
+        else
+          {
+          auto const one{[&](char const * entry, char const * target, std::vector<std::uint8_t> & out) -> bool
+                         {
+                           ID3DBlob * code{};
+                           ID3DBlob * errors{};
+                           HRESULT const hr{compile(source.data(), source.size(), "clouds3d.hlsl", nullptr, nullptr, entry, target,
+                                                    1u << 15, 0u, &code, &errors)};
+                           if(errors)
+                             {
+                             notes.append(static_cast<char const *>(errors->GetBufferPointer()), errors->GetBufferSize());
+                             errors->Release();
+                             }
+                           if(FAILED(hr) or not code)
+                             {
+                             if(code)
+                               code->Release();
+                             return false;
+                             }
+                           auto const * at{static_cast<std::uint8_t const *>(code->GetBufferPointer())};
+                           out.assign(at, at + code->GetBufferSize());
+                           code->Release();
+                           return true;
+                         }};
+          if(not(one("vs_main", "vs_5_0", vs) and one("ps_main", "ps_5_0", ps)))
+            {
+            vs.clear();
+            ps.clear();
+            if(notes.empty())
+              notes = "did not compile";
+            }
+          }
+        }
+      catch(...)
+        {
+        vs.clear();
+        ps.clear();
+        notes = "failed";
+        }
+      hot_shader_t & h{hot_shader()};
+      std::lock_guard<std::mutex> const held{h.lock};
+      h.vs = std::move(vs);
+      h.ps = std::move(ps);
+      h.notes = std::move(notes);
+      h.ready = true;
+      h.busy = false;
+      }
+
+    auto hot_reload_volume(ID3D11DeviceContext * ctx, settings_t const & live) noexcept -> void
+      {
+      if(live.clouds_dev_reload == 0u)
+        return;
+      std::vector<std::uint8_t> vs;
+      std::vector<std::uint8_t> ps;
+      std::string notes;
+      try
+        {
+        hot_shader_t & h{hot_shader()};
+        std::lock_guard<std::mutex> const held{h.lock};
+        if(h.ready)
+          {
+          h.ready = false;
+          vs.swap(h.vs);
+          ps.swap(h.ps);
+          notes.swap(h.notes);
+          }
+        else
+          {
+          if(not h.busy and GetTickCount64() >= h.next_look)
+            {
+            h.next_look = GetTickCount64() + 500u;
+            std::wstring const path{hot_shader_path()};
+            WIN32_FILE_ATTRIBUTE_DATA a{};
+            if(not path.empty() and GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a)
+               and CompareFileTime(&a.ftLastWriteTime, &h.seen) != 0)
+              {
+              h.seen = a.ftLastWriteTime;
+              h.busy = true;
+              std::thread{hot_compile, path}.detach();
+              log_line("clouds: clouds3d.hlsl changed, compiling");
+              }
+            }
+          return;
+          }
+        }
+      catch(...)
+        {
+        hot_shader().busy = false;
+        return;
+        }
+      if(notes.size() > 4000u)
+        notes.resize(4000u);
+      if(vs.empty() or ps.empty())
+        {
+        log_line("clouds: clouds3d.hlsl not taken, the shaders in use kept: {}", notes);
+        return;
+        }
+      ID3D11Device * device{};
+      ctx->GetDevice(&device);
+      if(not device)
+        return;
+      ID3D11VertexShader * new_vs{};
+      ID3D11PixelShader * new_ps{};
+      creating_own = true;
+      bool const ok{SUCCEEDED(device->CreateVertexShader(vs.data(), vs.size(), nullptr, &new_vs))
+                    and SUCCEEDED(device->CreatePixelShader(ps.data(), ps.size(), nullptr, &new_ps))};
+      creating_own = false;
+      device->Release();
+      if(not ok)
+        {
+        if(new_vs)
+          new_vs->Release();
+        if(new_ps)
+          new_ps->Release();
+        log_line("clouds: clouds3d.hlsl compiled but its shaders could not be made");
+        return;
+        }
+      if(clouds.volume_vs)
+        clouds.volume_vs->Release();
+      if(clouds.volume_ps)
+        clouds.volume_ps->Release();
+      clouds.volume_vs = new_vs;
+      clouds.volume_ps = new_ps;
+      log_line("clouds: clouds3d.hlsl taken{}{}", notes.empty() ? "" : ", notes: ", notes);
+      }
+
     ///\brief the volume in place of the layer, with the shaders and states of the shell put back after it
     auto draw_volume(
       ID3D11DeviceContext * ctx,
@@ -5497,6 +5686,7 @@ namespace edworld
         port.Height *= 0.5f;
         ctx->RSSetViewports(1, &port);
         }
+      hot_reload_volume(ctx, live);
       orig_vs_set_shader(ctx, clouds.volume_vs, nullptr, 0);
       ctx->PSSetShader(clouds.volume_ps, nullptr, 0);
       ctx->VSSetConstantBuffers(4, 1, &clouds.volume_params);
