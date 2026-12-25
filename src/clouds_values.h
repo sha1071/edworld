@@ -15,7 +15,7 @@
 
 namespace edworld
   {
-  inline constexpr std::size_t clouds_value_count{132u};  // edworld+: 127..130 the shadow and the air, 131 the stars
+  inline constexpr std::size_t clouds_value_count{136u};  // edworld+: 127..130 the shadow and the air, 131 the stars, 132 the sky's copy (hooks.cc)
 
   ///\brief the planet the clouds are for, as read off the game (hooks.cc) or set by a test
   struct clouds_planet_t
