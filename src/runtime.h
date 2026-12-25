@@ -250,6 +250,8 @@ namespace edworld
     float clouds_air{1.f};
     ///\brief edworld+: how bright that air, times as designed
     float clouds_air_light{1.f};
+    ///\brief edworld+: how much thick clouds hide the stars behind them, 0 = as edworld (1..3 % came through), 1 = all
+    float clouds_hide_stars{1.f};
     ///\brief (PoC, the aurora's design v1, 2026-11-15) the aurora over the night side of a planet whose kind is known:
     /// its colours by the kind, its strength by the star's class and the planet's own field (a guess from its size and
     /// turn), how stormy by the time; 0 = none
