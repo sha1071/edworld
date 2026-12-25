@@ -112,10 +112,13 @@ cbuffer clouds : register(b4)
   float edp_air;           // clouds_air, the air's thickness times the kind's
   float edp_air_light;     // clouds_air_light
   float edp_hide_stars;    // clouds_hide_stars, how much thick clouds hide the bright stars behind them
+  float edp_sky;           // 1 = sky_copy (t3) holds the picture before the clouds (hooks.cc copy_sky)
+  float3 edp_spare;
   };
 
 Texture2D<float> scene_depth : register(t0);
 Texture2D<float> blue_noise : register(t2);  // 64x64, repeated: where each pixel's steps start
+Texture2D<float4> sky_copy : register(t3);   // edworld+: the picture before the clouds, with its mips
 
 struct vs_in
   {
@@ -1140,6 +1143,10 @@ static const float air_from_m = 25000.f;
 static const float air_to_m = 90000.f;
 static const float near_from_m = 40.f;
 static const float near_to_m = 150.f;
+static const float sky_over_horizon = 0.06f;  // where the air's colour is read, over the horizon
+static const float sky_gain = 1.f;            // the sky's colour times this for the air
+static const float shadow_near_from_m = 3.f;  // the shadow spares only the cockpit: a hole around a free camera at
+static const float shadow_near_to_m = 10.f;   // 40..150 m (2026-12-25)
 static const float shadow_darkest = 0.92f;  // the most of the star's light a shadow takes
 static const float shadow_edge_most = 5.f;  // the fine shape's sharpness at most for the shadow: soft edges
 static const int shadow_looks = 8;
@@ -1225,8 +1232,9 @@ float cloud_shadow(float3 g, float3 centre, float3 sun, float jitter)
     float head = fbm_head(place);
     float shape = fbm_tail(place, head) - step_edge + wall - top_erosion * height;
     float sharpness = 2.5f;
-    // the fine shape as near the eye as clouds_along draws it (p + centre: from the eye)
-    float near = saturate(1.f - length(p + centre) / cloud_detail_range) * near_weight;
+    // the fine shape everywhere, not by the distance from the eye as clouds_along draws it: a shadow that changed
+    // with the camera (2026-12-25); none when the clouds have no fine shape at all (clouds_mode 2)
+    float near = cloud_mode >= 1.5f ? 0.f : 1.f;
     if(layer_detail > 0.f && near > 0.f && shape > -0.2f)
       {
       float3 fine = blown(dir, mean_angle) * (r / detail_size) + seed;
@@ -1274,6 +1282,43 @@ float4 air_along(ps_in input, float3 ray, float3 centre, float4 clouds, float cl
   float3 air_tint = max(lerp(grey.xxx, tint, air_tint_gain), 0.f);
   float lobe = min(henyey_greenstein(dot(ray, sun), air_g), 4.f);
   float3 air_light = frame_rows[292].xyz * air_tint * frame_rows[90].y * day * (air_ambient + air_sun * lobe) * lerp(0.3f, 1.f, thick) * edp_air_light;
+  // the game's own sky a little over the horizon, on both sides of the ray's way, where it is on the screen and not
+  // behind the ground: far air takes the sky's colour (a grey-green air under a beige sky, 2026-12-25)
+  if(edp_sky > 0.5f)
+    {
+    float3 up = -centre / eye_r;
+    float3 level = ray - up * dot(ray, up);
+    float level_length = length(level);
+    if(level_length > 1e-3f)
+      {
+      level /= level_length;
+      float3 side = cross(up, level);
+      uint width, height, levels;
+      sky_copy.GetDimensions(0, width, height, levels);
+      uint mip = min(4u, levels - 1u);
+      float3 sum = 0.f;
+      float found = 0.f;
+      [unroll]
+      for(int k = -2; k <= 2; ++k)
+        {
+        float angle = k * 0.35f;
+        float3 look = normalize(level * cos(angle) + side * sin(angle) + up * sky_over_horizon);
+        float4 clip = frame_rows[269] * look.x + frame_rows[270] * look.y + frame_rows[271] * look.z;
+        if(clip.w <= 1e-5f)
+          continue;
+        float2 uv = float2(clip.x / clip.w * 0.5f + 0.5f, 0.5f - clip.y / clip.w * 0.5f);
+        if(any(uv < 0.02f) || any(uv > 0.98f))
+          continue;
+        int2 at = int2(uv * float2(width, height));
+        if(scene_depth.Load(int3(at, 0)) > 0.f)
+          continue;
+        sum += sky_copy.Load(int3(at >> mip, mip)).rgb;
+        found += 1.f;
+        }
+      if(found > 0.f)
+        air_light = lerp(air_light, sum / found * sky_gain * edp_air_light, saturate(found / 2.f));
+      }
+    }
 
   // the air before the clouds, where they stand along the ray
   if(clouds.a > 0.f && cloud_t > 0.f && !shadow_debug)
@@ -1294,13 +1339,13 @@ float4 air_along(ps_in input, float3 ray, float3 centre, float4 clouds, float cl
     return clouds;
   float t = (at_eye.z - scene * at_eye.w) / apart;
   float near = smoothstep(near_from_m, near_to_m, t);
-  if(!(t > 0.f) || near <= 0.f)
+  if(!(t > shadow_near_from_m))
     return clouds;
   float3 g = ray * t - centre;
   // the looks toward the sun at the same places for every pixel: a jitter by pixel and frame showed as a crawling grain
   // on the ground (2026-12-25), the shadow is soft enough without it
   float jitter = 0.5f;
-  float shade = edp_shadow > 0.f ? near * cloud_shadow(g, centre, sun, jitter) : 0.f;
+  float shade = edp_shadow > 0.f ? smoothstep(shadow_near_from_m, shadow_near_to_m, t) * cloud_shadow(g, centre, sun, jitter) : 0.f;
   float behind = 1.f - clouds.a;
   if(shadow_debug)
     return float4(clouds.rgb + behind * float3(shade * 0.8f, 0.f, 0.f), 1.f - behind * (1.f - shade));
