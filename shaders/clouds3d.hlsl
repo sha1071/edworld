@@ -111,7 +111,7 @@ cbuffer clouds : register(b4)
   float edp_shadow_reach;  // clouds_shadow_reach, in the layer's heights
   float edp_air;           // clouds_air, the air's thickness times the kind's
   float edp_air_light;     // clouds_air_light
-  float edp_spare;
+  float edp_hide_stars;    // clouds_hide_stars, how much thick clouds hide the bright stars behind them
   };
 
 Texture2D<float> scene_depth : register(t0);
@@ -1322,6 +1322,14 @@ float4 ps_main(ps_in input) : SV_TARGET
   float3 aurora = aurora_along(input, ray, centre, eye_under);
   // the aurora only gives light: from under the clouds it shows through their gaps, from over them it stands in front
   float4 result = clouds + float4(aurora * lerp(1.f, 1.f - clouds.a, eye_under), 0.f);
+  // edworld+: the game's stars are up to some 13 times as bright as the clouds' sky, so the 1..3 % thick clouds let
+  // through still showed them (measured 2026-12-25). Over the open sky (no scene's depth) what little gets through goes
+  // to none; from half of it on, in the gaps, all as before. The clouds' own light and the ground stay as they are
+  if(edp_hide_stars > 0.f && result.a > 0.f && scene_depth.Load(int3(input.pos.xy * cloud_pixel, 0)) <= 0.f)
+    {
+    float through = saturate(1.f - result.a);
+    result.a = 1.f - through * lerp(1.f, smoothstep(0.f, 0.5f, through), edp_hide_stars);
+    }
   // the snow and its haze stand before the clouds, near the eye
   float4 snow = snow_along(input, ray, centre);
   result = snow + (1.f - snow.a) * result;
