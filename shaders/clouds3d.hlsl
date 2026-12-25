@@ -201,6 +201,23 @@ float fbm_tail(float3 p, float sum)
   return sum;
   }
 
+// edworld+ (2026-12-25): billowing noise, 1 - |2n - 1| by octaves: rounded puffs with creases between, 0..1
+float billow(float3 p, int octaves)
+  {
+  float sum = 0.f;
+  float amplitude = 0.5f;
+  float total = 0.f;
+  [loop]
+  for(int i = 0; i != octaves; ++i)
+    {
+    sum += amplitude * (1.f - abs(2.f * noise(p) - 1.f));
+    total += amplitude;
+    p = p * 2.03f + 17.1f;
+    amplitude *= 0.5f;
+    }
+  return sum / total;
+  }
+
 float fbm(float3 p, int octaves)
   {
   float sum = 0.f;
@@ -370,6 +387,16 @@ static const float floor_sharpness = 10.f;
 // edworld+ (2026-12-25): the light scattered many times (each octave ms_energy as strong, ms_attn as much taken), the
 // whole times ms_boost (more than 1: a cinematic glow, for the tests); the powder's darker edges (powder_k: how thin a
 // cloud still glows less), powder_amount of it; the sky's light times sky_ambient_gain in the sky's colour
+// edworld+ (2026-12-25): puffs near the eye (puffs_amount of them over the old fine shape): the large shape to a cover
+// (times puffs_cover_gain around a half), the floor's fade (puffs_floor), the weakest's top (puffs_top_least of the
+// layer), the gaps between them, how sharp their edges
+static const float puffs_amount = 0.f;  // off: from under a thick layer the puffs merged into one ceiling, at 6.6 ms (2026-12-25)
+static const float puffs_cover_gain = 2.5f;
+static const float puffs_floor = 12.f;
+static const float puffs_top_least = 0.3f;
+static const float puffs_gap = 0.02f;
+static const float puffs_cover_base = 0.75f;
+static const float puffs_sharpness = 6.f;
 static const float ms_energy = 0.5f;
 static const float ms_attn = 0.4f;
 static const float ms_boost = 1.3f;
@@ -579,11 +606,28 @@ float4 clouds_along(ps_in input, float3 ray, float3 centre, out float cloud_t)
     if(inner > 0.01f)  // a storm's finer texture, wound with it
       shape += (fbm(dir * 20.f + seed, 3) - 0.44f) * 0.6f * inner;
     float sharpness = 2.5f;
-    if(layer_detail > 0.f && near > 0.f && shape > -0.2f)
+    if(layer_detail > 0.f && near > 0.f && shape > -0.25f)
       {
       float3 fine = blown(dir, mean_angle) * (distance_to_centre / detail_size) + seed;
-      shape += ((fbm(fine, 3) - 0.44f) * layer_detail - cloud_detail_gap) * near;
-      sharpness = lerp(2.5f, cloud_detail_edge, near);
+      if(puffs_amount > 0.f)
+        {
+        // edworld+ (2026-12-25): the large shape as a cover (where and how strongly), filled with rounded puffs of
+        // the fine size (billowing noise) eroded at their edges, gaps between them; a flat floor and a rounded top,
+        // higher where the cover is strong (cumulus), low flat sheets where it is weak
+        float cover = saturate(shape * puffs_cover_gain + puffs_cover_base);
+        float b = billow(fine, 3);
+        float puffs = saturate((b - (1.f - cover)) / max(cover, 0.05f));
+        float top_h = lerp(puffs_top_least, 1.f, cover);
+        float puff_profile = saturate(height * puffs_floor) * saturate((top_h - height) / max(top_h * 0.4f, 0.02f));
+        float puff_shape = puffs * puff_profile - puffs_gap;
+        shape = lerp(shape + ((fbm(fine, 3) - 0.44f) * layer_detail - cloud_detail_gap) * near, puff_shape, near * puffs_amount);
+        sharpness = lerp(2.5f, puffs_sharpness, near);
+        }
+      else
+        {
+        shape += ((fbm(fine, 3) - 0.44f) * layer_detail - cloud_detail_gap) * near;
+        sharpness = lerp(2.5f, cloud_detail_edge, near);
+        }
       }
     // a storm towers through the layer, the clouds out of storms keep its lower part as before (tower 1: all of it)
     float low = min(height * tower, 1.f);
@@ -598,6 +642,8 @@ float4 clouds_along(ps_in input, float3 ray, float3 centre, out float cloud_t)
     float profile = saturate(profile_height * floor_sharpness) * saturate((1.f - profile_height) * 2.5f) / reach;
     if(tower > 1.f && height * tower >= 1.f && inner < 0.3f)
       profile = 0.f;
+    // edworld+: the puffs carry their own height's profile
+    profile = lerp(profile, saturate(profile * 4.f), near * puffs_amount * (1.f - stormy));
     float density = saturate(shape * sharpness);
     density *= density * profile * eye;
     if(density > 0.001f)
