@@ -118,7 +118,7 @@ cbuffer clouds : register(b4)
 
 Texture2D<float> scene_depth : register(t0);
 Texture2D<float> blue_noise : register(t2);  // 64x64, repeated: where each pixel's steps start
-Texture2D<float4> sky_copy : register(t3);   // edworld+: the picture before the clouds, with its mips
+Texture2D<float4> sky_copy : register(t3);   // edworld+: the picture before the clouds a quarter as wide and high, with its mips
 
 struct vs_in
   {
@@ -1295,7 +1295,9 @@ float4 air_along(ps_in input, float3 ray, float3 centre, float4 clouds, float cl
       float3 side = cross(up, level);
       uint width, height, levels;
       sky_copy.GetDimensions(0, width, height, levels);
-      uint mip = min(4u, levels - 1u);
+      uint mip = min(2u, levels - 1u);  // 16 of the picture's pixels a texel
+      uint depth_width, depth_height;
+      scene_depth.GetDimensions(depth_width, depth_height);
       float3 sum = 0.f;
       float found = 0.f;
       [unroll]
@@ -1309,9 +1311,9 @@ float4 air_along(ps_in input, float3 ray, float3 centre, float4 clouds, float cl
         float2 uv = float2(clip.x / clip.w * 0.5f + 0.5f, 0.5f - clip.y / clip.w * 0.5f);
         if(any(uv < 0.02f) || any(uv > 0.98f))
           continue;
-        int2 at = int2(uv * float2(width, height));
-        if(scene_depth.Load(int3(at, 0)) > 0.f)
+        if(scene_depth.Load(int3(uv * float2(depth_width, depth_height), 0)) > 0.f)
           continue;
+        int2 at = int2(uv * float2(width, height));
         sum += sky_copy.Load(int3(at >> mip, mip)).rgb;
         found += 1.f;
         }
