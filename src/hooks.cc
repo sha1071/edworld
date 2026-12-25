@@ -5017,6 +5017,13 @@ namespace edworld
       // whether the clouds fit the game's state at the shell's draws (fits.h): each reason once in the log
       misfit_log_t misfits{};
       bool told_full_size{};  ///< the half size off while the picture and the depth differ, told
+      // edworld+: the picture before the clouds, with its mips (copy_sky)
+      ID3D11Texture2D * sky_copy{};
+      ID3D11ShaderResourceView * sky_srv{};
+      UINT sky_width{};
+      UINT sky_height{};
+      DXGI_FORMAT sky_format{};
+      bool sky_failed{};
       };
     clouds_t clouds;
 
@@ -5341,6 +5348,76 @@ namespace edworld
       return ok;
       }
 
+    // edworld+ (fork sha1071/edworld): the picture as it is before the clouds, with its mips, for clouds3d.hlsl's t3:
+    // the game's own sky over the horizon gives the air its colour; none of a picture with several samples
+    auto copy_sky(ID3D11DeviceContext * ctx, ID3D11RenderTargetView * picture) noexcept -> bool
+      {
+      if(clouds.sky_failed or not picture)
+        return false;
+      D3D11_RENDER_TARGET_VIEW_DESC v{};
+      picture->GetDesc(&v);
+      if(v.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D)
+        return false;
+      ID3D11Resource * resource{};
+      picture->GetResource(&resource);
+      ID3D11Texture2D * texture{};
+      if(resource)
+        {
+        resource->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void **>(&texture));
+        resource->Release();
+        }
+      if(not texture)
+        return false;
+      D3D11_TEXTURE2D_DESC d{};
+      texture->GetDesc(&d);
+      bool ok{clouds.sky_copy != nullptr};
+      if(not clouds.sky_copy or clouds.sky_width != d.Width or clouds.sky_height != d.Height or clouds.sky_format != d.Format)
+        {
+        if(clouds.sky_srv)
+          clouds.sky_srv->Release();
+        if(clouds.sky_copy)
+          clouds.sky_copy->Release();
+        clouds.sky_srv = nullptr;
+        clouds.sky_copy = nullptr;
+        D3D11_TEXTURE2D_DESC c{};
+        c.Width = d.Width;
+        c.Height = d.Height;
+        c.MipLevels = 0;
+        c.ArraySize = 1;
+        c.Format = d.Format;
+        c.SampleDesc.Count = 1;
+        c.Usage = D3D11_USAGE_DEFAULT;
+        c.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        c.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+        D3D11_SHADER_RESOURCE_VIEW_DESC s{};
+        s.Format = v.Format;
+        s.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        s.Texture2D.MostDetailedMip = 0;
+        s.Texture2D.MipLevels = static_cast<UINT>(-1);
+        ID3D11Device * device{};
+        ctx->GetDevice(&device);
+        creating_own = true;
+        ok = device and d.SampleDesc.Count == 1u and SUCCEEDED(device->CreateTexture2D(&c, nullptr, &clouds.sky_copy))
+             and SUCCEEDED(device->CreateShaderResourceView(clouds.sky_copy, &s, &clouds.sky_srv));
+        creating_own = false;
+        if(device)
+          device->Release();
+        clouds.sky_width = d.Width;
+        clouds.sky_height = d.Height;
+        clouds.sky_format = d.Format;
+        clouds.sky_failed = not ok;
+        log_line("clouds: the picture's copy for the air's colour {}x{} (format {}) {}", d.Width, d.Height, static_cast<int>(d.Format),
+                 ok ? "made" : "could not be made, the air keeps its own colour");
+        }
+      if(ok)
+        {
+        ctx->CopySubresourceRegion(clouds.sky_copy, 0, 0, 0, 0, texture, D3D11CalcSubresource(v.Texture2D.MipSlice, 0, d.MipLevels), nullptr);
+        ctx->GenerateMips(clouds.sky_srv);
+        }
+      texture->Release();
+      return ok;
+      }
+
     ///\brief this moment's depth of the scene as something a shader can read; false without one
     auto copy_depth(ID3D11DeviceContext * ctx) noexcept -> bool
       {
@@ -5622,9 +5699,11 @@ namespace edworld
       UINT game_stencil{};
       ID3D11ShaderResourceView * game_t0{};
       ID3D11ShaderResourceView * game_t2{};
+      ID3D11ShaderResourceView * game_t3{};
       ctx->OMGetDepthStencilState(&game_depth, &game_stencil);
       ctx->PSGetShaderResources(0, 1, &game_t0);
       ctx->PSGetShaderResources(2, 1, &game_t2);
+      ctx->PSGetShaderResources(3, 1, &game_t3);
 
       ID3D11RenderTargetView * game_rtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
       ID3D11DepthStencilView * game_dsv{};
@@ -5672,6 +5751,9 @@ namespace edworld
       clouds_planet_t const planet{atmo_clouds_planet()};
       std::array<float, clouds_value_count> values{};
       atmo_report_changes(live, planet, clouds_values(start_fields(), live, planet, now, values));
+      // edworld+: the picture before the clouds for the air's colour, 132 = 1 when it is there
+      bool const sky{copy_sky(ctx, game_rtv[0])};
+      values[132] = sky ? 1.f : 0.f;
       std::copy(values.begin(), values.end(), clouds.volume_values);
       ctx->UpdateSubresource(clouds.volume_params, 0, nullptr, clouds.volume_values, 0, 0);
       if(half)
@@ -5695,6 +5777,8 @@ namespace edworld
       ctx->PSSetConstantBuffers(4, 1, &clouds.volume_params);
       ctx->PSSetShaderResources(0, 1, &clouds.depth_view);
       ctx->PSSetShaderResources(2, 1, &clouds.blue_noise);
+      if(sky)
+        ctx->PSSetShaderResources(3, 1, &clouds.sky_srv);
       ctx->OMSetBlendState(half ? clouds.half_blend : clouds.volume_blend, nullptr, 0xffffffffu);
       ctx->RSSetState(clouds.volume_raster);
       ctx->OMSetDepthStencilState(clouds.volume_depth_state, 0);
@@ -5742,12 +5826,15 @@ namespace edworld
       ctx->OMSetDepthStencilState(game_depth, game_stencil);
       ctx->PSSetShaderResources(0, 1, &game_t0);
       ctx->PSSetShaderResources(2, 1, &game_t2);
+      ctx->PSSetShaderResources(3, 1, &game_t3);
       if(game_depth)
         game_depth->Release();
       if(game_t0)
         game_t0->Release();
       if(game_t2)
         game_t2->Release();
+      if(game_t3)
+        game_t3->Release();
       }
 
     auto draw_clouds(
