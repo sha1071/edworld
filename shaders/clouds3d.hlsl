@@ -1144,9 +1144,10 @@ static const float air_to_m = 90000.f;
 static const float near_from_m = 40.f;
 static const float near_to_m = 150.f;
 static const float sky_over_horizon = 0.06f;  // where the air's colour is read, over the horizon
+static const uint sky_mip = 5u;               // the mip of sky_copy read (of a quarter of the picture: 128x128 of its pixels a texel)
 static const float sky_gain = 1.f;            // the sky's colour times this for the air
-static const float shadow_near_from_m = 3.f;  // the shadow spares only the cockpit: a hole around a free camera at
-static const float shadow_near_to_m = 10.f;   // 40..150 m (2026-12-25)
+static const float shadow_near_from_m = 0.3f;  // the shadow spares only the cockpit: a hole around a free camera at
+static const float shadow_near_to_m = 1.f;    // 40..150 m (2026-12-25)
 static const float shadow_darkest = 0.92f;  // the most of the star's light a shadow takes
 static const float shadow_edge_most = 5.f;  // the fine shape's sharpness at most for the shadow: soft edges
 static const int shadow_looks = 8;
@@ -1282,8 +1283,9 @@ float4 air_along(ps_in input, float3 ray, float3 centre, float4 clouds, float cl
   float3 air_tint = max(lerp(grey.xxx, tint, air_tint_gain), 0.f);
   float lobe = min(henyey_greenstein(dot(ray, sun), air_g), 4.f);
   float3 air_light = frame_rows[292].xyz * air_tint * frame_rows[90].y * day * (air_ambient + air_sun * lobe) * lerp(0.3f, 1.f, thick) * edp_air_light;
-  // the game's own sky a little over the horizon, on both sides of the ray's way, where it is on the screen and not
-  // behind the ground: far air takes the sky's colour (a grey-green air under a beige sky, 2026-12-25)
+  // the game's own sky a little over the horizon above this pixel: sky_copy holds the sky alone, times its share
+  // (alpha), so a coarse mip read between its texels gives the sky's mean colour there without a jump where the look
+  // lands on the ground; a share near none keeps the air's own colour (stripes by column before, 2026-12-25)
   if(edp_sky > 0.5f)
     {
     float3 up = -centre / eye_r;
@@ -1291,34 +1293,28 @@ float4 air_along(ps_in input, float3 ray, float3 centre, float4 clouds, float cl
     float level_length = length(level);
     if(level_length > 1e-3f)
       {
-      level /= level_length;
-      float3 side = cross(up, level);
-      uint width, height, levels;
-      sky_copy.GetDimensions(0, width, height, levels);
-      uint mip = min(2u, levels - 1u);  // 16 of the picture's pixels a texel
-      uint depth_width, depth_height;
-      scene_depth.GetDimensions(depth_width, depth_height);
-      float3 sum = 0.f;
-      float found = 0.f;
-      [unroll]
-      for(int k = -2; k <= 2; ++k)
+      float3 look = normalize(level / level_length + up * sky_over_horizon);
+      float4 clip = frame_rows[269] * look.x + frame_rows[270] * look.y + frame_rows[271] * look.z;
+      if(clip.w > 1e-5f)
         {
-        float angle = k * 0.35f;
-        float3 look = normalize(level * cos(angle) + side * sin(angle) + up * sky_over_horizon);
-        float4 clip = frame_rows[269] * look.x + frame_rows[270] * look.y + frame_rows[271] * look.z;
-        if(clip.w <= 1e-5f)
-          continue;
-        float2 uv = float2(clip.x / clip.w * 0.5f + 0.5f, 0.5f - clip.y / clip.w * 0.5f);
-        if(any(uv < 0.02f) || any(uv > 0.98f))
-          continue;
-        if(scene_depth.Load(int3(uv * float2(depth_width, depth_height), 0)) > 0.f)
-          continue;
-        int2 at = int2(uv * float2(width, height));
-        sum += sky_copy.Load(int3(at >> mip, mip)).rgb;
-        found += 1.f;
+        float2 uv = saturate(float2(clip.x / clip.w * 0.5f + 0.5f, 0.5f - clip.y / clip.w * 0.5f));
+        uint width, height, levels;
+        sky_copy.GetDimensions(0, width, height, levels);
+        uint mip = min(sky_mip, levels - 1u);
+        uint mip_width, mip_height, mip_levels;
+        sky_copy.GetDimensions(mip, mip_width, mip_height, mip_levels);
+        float2 at = uv * float2(mip_width, mip_height) - 0.5f;
+        int2 corner = int2(floor(at));
+        float2 part = at - corner;
+        int2 most = int2(mip_width, mip_height) - 1;
+        float4 a = sky_copy.Load(int3(clamp(corner, 0, most), mip));
+        float4 b = sky_copy.Load(int3(clamp(corner + int2(1, 0), 0, most), mip));
+        float4 c = sky_copy.Load(int3(clamp(corner + int2(0, 1), 0, most), mip));
+        float4 d = sky_copy.Load(int3(clamp(corner + int2(1, 1), 0, most), mip));
+        float4 mean = lerp(lerp(a, b, part.x), lerp(c, d, part.x), part.y);
+        if(mean.a > 1e-4f)
+          air_light = lerp(air_light, mean.rgb / mean.a * sky_gain * edp_air_light, saturate(mean.a * 3.f));
         }
-      if(found > 0.f)
-        air_light = lerp(air_light, sum / found * sky_gain * edp_air_light, saturate(found / 2.f));
       }
     }
 
