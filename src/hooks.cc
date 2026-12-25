@@ -5461,12 +5461,13 @@ namespace edworld
       orig_vs_set_shader(ctx, clouds.sky_vs, nullptr, 0);
       ctx->PSSetShader(clouds.sky_ps, nullptr, 0);
       ctx->PSSetShaderResources(0, 1, &clouds.sky_picture_srv);
+      ctx->PSSetShaderResources(1, 1, &clouds.depth_view);  // which of the picture is the sky
       ctx->OMSetBlendState(clouds.half_blend, nullptr, 0xffffffffu);
       ctx->RSSetState(clouds.volume_raster);
       ctx->OMSetDepthStencilState(clouds.volume_depth_state, 0);
       orig_draw(ctx, 3, 0);
-      ID3D11ShaderResourceView * const none{};
-      ctx->PSSetShaderResources(0, 1, &none);
+      ID3D11ShaderResourceView * const none[2]{};
+      ctx->PSSetShaderResources(0, 2, none);
       ID3D11RenderTargetView * const no_target{};
       ctx->OMSetRenderTargets(1, &no_target, nullptr);
       ctx->GenerateMips(clouds.sky_srv);
@@ -5759,10 +5760,12 @@ namespace edworld
       ID3D11ShaderResourceView * game_t0{};
       ID3D11ShaderResourceView * game_t2{};
       ID3D11ShaderResourceView * game_t3{};
+      ID3D11ShaderResourceView * game_t1_start{};  // edworld+: grab_sky reads the depth at t1
       ctx->OMGetDepthStencilState(&game_depth, &game_stencil);
       ctx->PSGetShaderResources(0, 1, &game_t0);
       ctx->PSGetShaderResources(2, 1, &game_t2);
       ctx->PSGetShaderResources(3, 1, &game_t3);
+      ctx->PSGetShaderResources(1, 1, &game_t1_start);
 
       ID3D11RenderTargetView * game_rtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
       ID3D11DepthStencilView * game_dsv{};
@@ -5812,7 +5815,8 @@ namespace edworld
       atmo_report_changes(live, planet, clouds_values(start_fields(), live, planet, now, values));
       // edworld+: the picture before the clouds drawn small for the air's colour, 132 = 1 when it is there; the game's
       // targets and viewports back after it (the half size binds its own below)
-      bool const sky{clouds.half_blend and clouds.volume_raster and clouds.volume_depth_state and grab_sky(ctx, game_rtv[0])};
+      bool const sky{clouds.half_blend and clouds.volume_raster and clouds.volume_depth_state and clouds.depth_view
+                     and grab_sky(ctx, game_rtv[0])};
       if(sky)
         {
         if(game_any_uav)
@@ -5896,6 +5900,7 @@ namespace edworld
       ctx->PSSetShaderResources(0, 1, &game_t0);
       ctx->PSSetShaderResources(2, 1, &game_t2);
       ctx->PSSetShaderResources(3, 1, &game_t3);
+      ctx->PSSetShaderResources(1, 1, &game_t1_start);
       if(game_depth)
         game_depth->Release();
       if(game_t0)
@@ -5904,6 +5909,8 @@ namespace edworld
         game_t2->Release();
       if(game_t3)
         game_t3->Release();
+      if(game_t1_start)
+        game_t1_start->Release();
       }
 
     auto draw_clouds(
