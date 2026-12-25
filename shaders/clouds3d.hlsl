@@ -187,10 +187,13 @@ float noise(float3 p)
 // eight hashes. The clouds' octaves (fbm, fbm_head, fbm_tail, billow) take it; the aurora keeps noise()
 float noise_fast(float3 p)
   {
+  float n;
   [branch]
   if(edp_noise > 0.5f)
-    return noise3d.SampleLevel(noise_wrap, p * (1.f / 32.f), 0.f);
-  return noise(p);
+    n = noise3d.SampleLevel(noise_wrap, p * (1.f / 32.f), 0.f);
+  else
+    n = noise(p);
+  return n;
   }
 
 // fbm(p, 5) in two parts: the first two octaves, then the last three. The last three add less than 0.21875 (noise is
