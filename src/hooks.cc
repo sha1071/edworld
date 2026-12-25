@@ -5016,6 +5016,10 @@ namespace edworld
       UINT half_height{};
       bool half_failed{};
       ID3D11ShaderResourceView * blue_noise{};  // where each pixel's steps start
+      // edworld+ (2026-12-25): the clouds' value noise made once into a 3D texture, read filtered instead of hashed at
+      // each step (clouds3d.hlsl noise_fast): t4 and its wrapping filter at s0 while the clouds draw
+      ID3D11ShaderResourceView * noise3d{};
+      ID3D11SamplerState * noise_wrap{};
       // whether the clouds fit the game's state at the shell's draws (fits.h): each reason once in the log
       misfit_log_t misfits{};
       bool told_full_size{};  ///< the half size off while the picture and the depth differ, told
@@ -5268,6 +5272,83 @@ namespace edworld
         {
         log_line("clouds: the blue noise could not be made ({})", e.what());
         ok = false;
+        }
+
+      // edworld+ (2026-12-25): the value noise of clouds3d.hlsl, smoothed between whole points, repeating every period
+      // of them, texels_per texels to each; without it the shader hashes its noise as before
+      try
+        {
+        constexpr std::uint32_t period{32u}, texels_per{4u}, size{period * texels_per};
+        std::vector<float> lattice(std::size_t{period} * period * period);
+        for(std::uint32_t i{}; i != lattice.size(); ++i)
+          {
+          std::uint32_t h{(i % period) * 0x8da6b343u ^ (i / period % period) * 0xd8163841u ^ (i / (period * period)) * 0xcb1ab31fu};
+          h ^= h >> 16;
+          h *= 0x7feb352du;
+          h ^= h >> 15;
+          h *= 0x846ca68bu;
+          h ^= h >> 16;
+          lattice[i] = static_cast<float>(h >> 8) * (1.f / 16777216.f);
+          }
+        auto const at{[&](std::uint32_t x, std::uint32_t y, std::uint32_t z)
+                        { return lattice[(x % period) + (y % period) * period + (z % period) * period * period]; }};
+        auto const smooth{[](float f) { return f * f * (3.f - 2.f * f); }};
+        auto const mix{[](float a, float b, float t) { return a + (b - a) * t; }};
+        std::vector<std::uint16_t> texels(std::size_t{size} * size * size);
+        for(std::uint32_t z{}; z != size; ++z)
+          for(std::uint32_t y{}; y != size; ++y)
+            for(std::uint32_t x{}; x != size; ++x)
+              {
+              // the texel's centre at (i + 0.5) / texels_per whole points, as the shader reads p / period
+              float const px{(static_cast<float>(x) + 0.5f) / texels_per}, py{(static_cast<float>(y) + 0.5f) / texels_per},
+                pz{(static_cast<float>(z) + 0.5f) / texels_per};
+              auto const ix{static_cast<std::uint32_t>(px)}, iy{static_cast<std::uint32_t>(py)}, iz{static_cast<std::uint32_t>(pz)};
+              float const fx{smooth(px - static_cast<float>(ix))}, fy{smooth(py - static_cast<float>(iy))},
+                fz{smooth(pz - static_cast<float>(iz))};
+              float const v{mix(mix(mix(at(ix, iy, iz), at(ix + 1u, iy, iz), fx), mix(at(ix, iy + 1u, iz), at(ix + 1u, iy + 1u, iz), fx), fy),
+                                mix(mix(at(ix, iy, iz + 1u), at(ix + 1u, iy, iz + 1u), fx),
+                                    mix(at(ix, iy + 1u, iz + 1u), at(ix + 1u, iy + 1u, iz + 1u), fx), fy),
+                                fz)};
+              texels[(std::size_t{z} * size + y) * size + x] = static_cast<std::uint16_t>(v * 65535.f + 0.5f);
+              }
+        D3D11_TEXTURE3D_DESC t{};
+        t.Width = size;
+        t.Height = size;
+        t.Depth = size;
+        t.MipLevels = 1;
+        t.Format = DXGI_FORMAT_R16_UNORM;
+        t.Usage = D3D11_USAGE_IMMUTABLE;
+        t.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA init{};
+        init.pSysMem = texels.data();
+        init.SysMemPitch = size * sizeof(std::uint16_t);
+        init.SysMemSlicePitch = size * size * sizeof(std::uint16_t);
+        D3D11_SAMPLER_DESC wrap{};
+        wrap.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        wrap.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
+        wrap.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
+        wrap.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+        wrap.ComparisonFunc = D3D11_COMPARISON_NEVER;
+        wrap.MaxLOD = D3D11_FLOAT32_MAX;
+        ID3D11Texture3D * noise{};
+        bool const made{SUCCEEDED(device->CreateTexture3D(&t, &init, &noise))
+                        and SUCCEEDED(device->CreateShaderResourceView(noise, nullptr, &clouds.noise3d))
+                        and SUCCEEDED(device->CreateSamplerState(&wrap, &clouds.noise_wrap))};
+        if(noise)
+          noise->Release();
+        if(made)
+          log_line("clouds: the 3D noise made, {}^3", size);
+        else
+          {
+          if(clouds.noise3d)
+            clouds.noise3d->Release();
+          clouds.noise3d = nullptr;
+          log_line("clouds: the 3D noise could not be made, the shader hashes its noise");
+          }
+        }
+      catch(std::exception const & e)
+        {
+        log_line("clouds: the 3D noise could not be made ({})", e.what());
         }
 
       // 19..32 (the game's fade, near and far, the debug colour, the planet's size on the screen, the steps' most, the
@@ -5761,6 +5842,10 @@ namespace edworld
       ID3D11ShaderResourceView * game_t2{};
       ID3D11ShaderResourceView * game_t3{};
       ID3D11ShaderResourceView * game_t1_start{};  // edworld+: grab_sky reads the depth at t1
+      ID3D11ShaderResourceView * game_t4{};        // edworld+: the 3D noise at t4 and its filter at s0
+      ID3D11SamplerState * game_s0{};
+      ctx->PSGetShaderResources(4, 1, &game_t4);
+      ctx->PSGetSamplers(0, 1, &game_s0);
       ctx->OMGetDepthStencilState(&game_depth, &game_stencil);
       ctx->PSGetShaderResources(0, 1, &game_t0);
       ctx->PSGetShaderResources(2, 1, &game_t2);
@@ -5827,6 +5912,7 @@ namespace edworld
         ctx->RSSetViewports(game_port_count, game_ports);
         }
       values[132] = sky ? 1.f : 0.f;
+      values[133] = clouds.noise3d and clouds.noise_wrap ? 1.f : 0.f;  // edworld+: the shader reads noise3d
       std::copy(values.begin(), values.end(), clouds.volume_values);
       ctx->UpdateSubresource(clouds.volume_params, 0, nullptr, clouds.volume_values, 0, 0);
       if(half)
@@ -5852,6 +5938,11 @@ namespace edworld
       ctx->PSSetShaderResources(2, 1, &clouds.blue_noise);
       if(sky)
         ctx->PSSetShaderResources(3, 1, &clouds.sky_srv);
+      if(clouds.noise3d and clouds.noise_wrap)
+        {
+        ctx->PSSetShaderResources(4, 1, &clouds.noise3d);
+        ctx->PSSetSamplers(0, 1, &clouds.noise_wrap);
+        }
       ctx->OMSetBlendState(half ? clouds.half_blend : clouds.volume_blend, nullptr, 0xffffffffu);
       ctx->RSSetState(clouds.volume_raster);
       ctx->OMSetDepthStencilState(clouds.volume_depth_state, 0);
@@ -5901,6 +5992,12 @@ namespace edworld
       ctx->PSSetShaderResources(2, 1, &game_t2);
       ctx->PSSetShaderResources(3, 1, &game_t3);
       ctx->PSSetShaderResources(1, 1, &game_t1_start);
+      ctx->PSSetShaderResources(4, 1, &game_t4);
+      ctx->PSSetSamplers(0, 1, &game_s0);
+      if(game_t4)
+        game_t4->Release();
+      if(game_s0)
+        game_s0->Release();
       if(game_depth)
         game_depth->Release();
       if(game_t0)
