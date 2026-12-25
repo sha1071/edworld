@@ -190,7 +190,15 @@ float noise_fast(float3 p)
   float n;
   [branch]
   if(edp_noise > 0.5f)
-    n = noise3d.SampleLevel(noise_wrap, p * (1.f / 32.f), 0.f);
+    {
+    // between the texels the hardware goes straight: a sharp threshold made straight edges along the texture's grid
+    // (steps, rectangles). Read where a smooth curve between them falls instead: still one fetch
+    float3 x = p * 4.f - 0.5f;
+    float3 i = floor(x);
+    float3 f = x - i;
+    f = f * f * (3.f - 2.f * f);
+    n = noise3d.SampleLevel(noise_wrap, (i + f + 0.5f) * (1.f / 128.f), 0.f);
+    }
   else
     n = noise(p);
   return n;
@@ -416,12 +424,16 @@ static const float cu_cover_base = 0.5f;
 static const float cu_fill = 0.5f;
 static const float cu_cover_most = 0.5f;  // even the densest groups keep sky between their clouds
 static const float cu_puff_m = 900.f;
-static const float cu_erode = 0.5f;
+static const float cu_erode = 0.6f;
+static const float cu_step_m = 450.f;         // the longest step through their band
+static const float cu_fade_from_m = 30000.f;  // the far cumulus thinning out into the haze, from
+static const float cu_fade_to_m = 85000.f;    // to
+static const float3x3 cu_turn = float3x3(0.00f, 0.80f, 0.60f, -0.80f, 0.36f, -0.48f, -0.60f, -0.48f, 0.64f);  // off the noise's grid
 static const float cu_sharpness = 8.f;
 static const float cu_opacity = 1.5f;
 static const float cu_band_margin = 1.35f;  // over cu_depth_m: room for the tallest
 static const float cu_warp = 1.8f;          // how far the cells are pushed about, in cells
-static const float cu_region_m = 22000.f;   // the groups' and clear stretches' size
+static const float cu_region_m = 40000.f;   // the groups' and clear stretches' size
 static const float cu_small = 1.f;          // the small clouds between, 0 none
 static const float cu_least_tall = 0.35f;   // the flattest cloud's height, of cu_depth_m
 static const float cu_most_tall = 1.25f;    // the tallest's
@@ -444,9 +456,9 @@ float4 cu_slow(float3 ground_at, float cover, float3 seed, out float tall)
   float3 slow = base_p * 0.35f;
   float3 bend = (float3(noise_fast(slow + 1.7f), noise_fast(slow + 9.2f), noise_fast(slow + 4.4f)) - 0.5f) * cu_warp;
   // value noise stays near its middle (0.3..0.7 mostly): stretched, or the regions and heights barely differ
-  float region = saturate((noise_fast(base_p * (cu_spacing_m / cu_region_m) + 13.f) - 0.5f) * 2.6f + 0.5f);
+  float region = saturate((noise_fast(base_p * (cu_spacing_m / cu_region_m) + 13.f) - 0.5f) * 3.4f + 0.5f);
   tall = lerp(cu_least_tall, cu_most_tall, saturate((noise_fast(base_p * 0.8f + bend + 21.f) - 0.5f) * 2.4f + 0.5f));
-  return float4(bend, min(cover * lerp(0.1f, 1.7f, region), cu_cover_most));
+  return float4(bend, min(cover * lerp(0.f, 1.8f, region), cu_cover_most));  // none at all in the clear stretches
   }
 
 float cu_shape_core(float3 ground_at, float h_m, float4 slow, float tall, float3 seed, bool worn_on)
@@ -454,19 +466,25 @@ float cu_shape_core(float3 ground_at, float h_m, float4 slow, float tall, float3
   float3 cell_p = ground_at / cu_spacing_m + seed + slow.xyz;
   float cover_here = slow.w;
   // stretched to about an even spread, so the cover is the share of the ground under clouds
-  float big = saturate((noise_fast(cell_p) * 0.7f + noise_fast(cell_p * 2.03f + 7.1f) * 0.3f - 0.5f) * 2.f + 0.5f);
-  float lump_big = saturate((big - (1.f - cover_here)) / max(cover_here, 0.05f));
+  // value noise cut high gives blobs squared along its grid: the second octave turned off the grid and stronger
+  float3 turned_p = mul(cu_turn, cell_p) * 1.9f + 7.1f;
+  float big = saturate((noise_fast(cell_p) * 0.55f + noise_fast(turned_p) * 0.45f - 0.5f) * 1.9f + 0.5f);
+  float lump_big = max((big - (1.f - cover_here)) / max(cover_here, 0.05f), 0.f);  // not held at 1: no plateaus
   float small_cover = cover_here * 0.5f;
-  float lump_small = saturate((saturate((noise_fast(cell_p * 2.7f + 31.f) - 0.5f) * 2.4f + 0.5f) - (1.f - small_cover)) / max(small_cover, 0.05f)) * cu_small;
-  // rounded: rising as lump (2 - lump) from the rim, not as its root (cliffs)
-  float top_m = cu_depth_m * max(lump_big * (2.f - lump_big) * tall, lump_small * (2.f - lump_small) * 0.35f);
-  float shape = (top_m - h_m) / cu_depth_m - (lump_big + lump_small > 0.f ? 0.f : 1.f);
+  float lump_small = max((saturate((noise_fast(mul(cu_turn, turned_p) * 1.4f + 31.f) - 0.5f) * 2.4f + 0.5f) - (1.f - small_cover)) / max(small_cover, 0.05f), 0.f) * cu_small;
+  // rounded: rising softly from the rim and on toward the middle without a flat top (a root made cliffs, a lump held
+  // at 1 made boxes); the tops bumped by a middle-sized noise
+  float bumps = lerp(0.65f, 1.35f, noise_fast(turned_p * 1.1f + 57.f));
+  float top_m = cu_depth_m * bumps * max((1.f - exp(-2.2f * lump_big)) * tall, (1.f - exp(-2.2f * lump_small)) * 0.35f);
+  // no hard step at a cloud's rim: the billows fade in with the lump (a step there made walls: pillars, cut slabs)
+  float inside = saturate((lump_big + lump_small) * 3.f);
+  float shape = (top_m - h_m) / cu_depth_m - (1.f - inside) * 0.2f;
   if(worn_on)
     {
     // at the point itself: the floor's point with a height added along one axis made columns, streaks up the sides
     float3 at = ground_at * (1.f + h_m / length(ground_at));
     float worn = billow(at / cu_puff_m + seed * 3.f, 2) - 0.5f;
-    shape += worn * cu_erode * (0.5f + saturate(h_m / max(top_m, 1.f)));  // more worn toward the top
+    shape += worn * cu_erode * (0.5f + saturate(h_m / max(top_m, 1.f))) * inside;  // more worn toward the top
     }
   return shape;
   }
@@ -621,19 +639,20 @@ float4 clouds_along(ps_in input, float3 ray, float3 centre, out float cloud_t)
   // edworld+ (2026-12-25): under or in the layer near the ground, with the cumulus on and no storm about, only their band
   // holds clouds near the eye: the steps go through it alone (from under it, up to its top, cu_band_margin over),
   // all of them in a few km instead of the layer's 18, finer and cheaper
+  bool cu_band = false;  // the steps in the cumulus' band alone
   if(cu_amount > 0.f && near_weight > 0.99f && length(centre) < top)
     {
-    float3 tr = (object_rows[9].xyz * ray.x + object_rows[10].xyz * ray.y + object_rows[11].xyz * ray.z) * inverse_square;
-    float3 tc = (object_rows[9].xyz * centre.x + object_rows[10].xyz * centre.y + object_rows[11].xyz * centre.z) * inverse_square;
-    uint storms_here = kind > 0.f ? storms_near_ray(normalize(tr * enter - tc), normalize(tr * leave - tc)) : 0u;
+    // not asked whether a storm is about: that test, by where each ray enters and leaves, switched the band on and off
+    // from one pixel to the next along straight lines (blocks, a cut along the horizon). Storms with cumulus: later
     float band = bottom + cu_depth_m * cu_band_margin;
-    if(storms_here == 0u && miss < band * band)
+    if(miss < band * band)
       {
       float half_band = sqrt(band * band - miss);
       enter = max(enter, along - half_band);
       leave = min(leave, along + half_band);
       if(leave <= enter)
         return 0.f;
+      cu_band = true;
       }
     }
 
@@ -642,7 +661,12 @@ float4 clouds_along(ps_in input, float3 ray, float3 centre, out float cloud_t)
   // set for near or far, at most cloud_max_steps
   float least_steps = lerp(cloud_far_steps, cloud_steps, near_weight);
   float wanted_steps = (leave - enter) / (planet / 236.f) * (max(shape_scale, 7.f) / 7.f);  // smaller lumps, shorter steps
-  int steps = clamp((int)ceil(clamp(wanted_steps, least_steps, max(cloud_max_steps, least_steps))), 1, march_steps_most);
+  // edworld+: in the cumulus' band a step no longer than cu_step_m, up to the most the march takes (low toward the
+  // horizon the way through the band is long: few steps there faded the cumulus out along a straight line)
+  float most_steps = cu_band ? (float)march_steps_most : max(cloud_max_steps, least_steps);
+  if(cu_band)
+    wanted_steps = max(wanted_steps, (leave - enter) / cu_step_m);
+  int steps = clamp((int)ceil(clamp(wanted_steps, least_steps, most_steps)), 1, march_steps_most);
   float step_length = (leave - enter) / steps;
   float through = step_length / (top - bottom);
   // a different start at each pixel turns the bands of the steps into a fine grain. Blue noise: a hash of the pixel's
@@ -693,7 +717,7 @@ float4 clouds_along(ps_in input, float3 ray, float3 centre, out float cloud_t)
     float3 place = blown(dir, wind_angle * lerp(cloud_wind_low, cloud_wind_high, height)) * shape_scale + seed + warp * 3.5f + float3(0.f, height * 0.4f, 0.f);
     // the shape above has lumps of tens of km: fine from orbit, one smooth fog from under them. Near the eye lumps of a
     // few km cut it, where the steps are short enough to show them
-    float near = saturate(1.f - t / cloud_detail_range) * saturate(detail_size * 2.f / step_length) * near_weight;
+    float near = saturate(1.f - t / cloud_detail_range) * saturate((cu_band ? cu_puff_m * 3.f : detail_size * 2.f) / step_length) * near_weight;
     float head = fbm_head(place);
     // a storm's clouds as before the weather: a storm in a clear band keeps its mass, one in an overcast band no more
     float stormy = saturate(inner * 1.5f);
@@ -748,6 +772,8 @@ float4 clouds_along(ps_in input, float3 ray, float3 centre, out float cloud_t)
       float optical = density * cloud_density * through * lerp(tower, 1.f, stormy);
       // edworld+: a cumulus as thick for its own depth as the layer for its thickness, cu_opacity times
       optical *= lerp(1.f, (top - bottom) / cu_depth_m * cu_opacity, near * cu_amount * (1.f - stormy));
+      // edworld+: the far cumulus thin out into the haze, rows toward the horizon softer
+      optical *= lerp(1.f, 1.f - smoothstep(cu_fade_from_m, cu_fade_to_m, t), near * cu_amount * (1.f - stormy));
       float taken = (1.f - exp(-optical)) * lerp(1.f, exp(-t / haze_length), hazed);
       float3 normal = from_centre / distance_to_centre;
       float day = saturate(dot(normal, sun) * 0.85f + 0.15f);
