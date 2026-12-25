@@ -1261,6 +1261,76 @@ float cloud_shadow(float3 g, float3 centre, float3 sun, float jitter)
   return shadow_darkest * (1.f - exp(-od * edp_shadow * 2.5f * layer_opacity)) * saturate(sun_up * 6.f) * game_fade;
   }
 
+// edworld+ (fork sha1071/edworld): the light in the air along a way (light shafts). rays_looks points along the way,
+// each the share of the star's light the clouds leave it (their coarse shape, storm_density, three looks toward the
+// sun, as dark as clouds_shadow makes the ground's shadow); the layer's swirls once, over the eye. The air's own light
+// times this: shaded air glows less, the sunlit gaps show as shafts, and shaded air before the sky darkens it a little
+static const int rays_looks = 6;
+static const float rays_reach_m = 30000.f;  // how far along the way the air's light is looked at
+static const float rays_strength = 0.85f;   // shaded air keeps 1 - this of its light
+static const float rays_sky = 1.0f;         // how much shaded air before the sky darkens it, as a share of its haze
+
+float air_lit(float3 ray, float3 centre, float3 sun, float reach)
+  {
+  float planet = frame_rows[126].x;
+  float kind = abs(planet - cloud_kind_radius) < 4.f ? cloud_kind_weight : 0.f;
+  float bottom = planet * (1.f + lerp(cloud_bottom, cloud_kind_bottom, kind));
+  float top = planet * (1.f + lerp(cloud_top, cloud_kind_top, kind));
+  float3 over = normalize(-centre) * ((bottom + top) * 0.5f);
+  float3 over_dir = normalize(object_rows[9].xyz * over.x + object_rows[10].xyz * over.y + object_rows[11].xyz * over.z);
+  float3 seed = frac(planet / float3(977.f, 1543.f, 2111.f)) * 50.f;
+  float wind_angle = (seed.x > 25.f ? 1.f : -1.f) * cloud_wind_seconds / planet;
+  float mean_angle = wind_angle * (cloud_wind_low + cloud_wind_high) * 0.5f;
+  float edge = 0.62f - 0.3f * lerp(cloud_cover, cloud_kind_cover, kind);
+  float m_eye = 1.f, m_wall = 0.f, m_inner = 0.f, m_wallness = 0.f;
+  float3 m_inward = 0.f;
+  float3 middle_dir = storms(over_dir, kind, 0.5f, m_eye, m_wall, m_inner, m_wallness, m_inward, all_storms);
+  middle_dir = blown(middle_dir, mean_angle);
+  float tower = cyclone_count > 0.5f && kind > 0.f ? max(cyclone_tower, 1.f) : 1.f;
+  float3 sun_model = normalize(object_rows[9].xyz * sun.x + object_rows[10].xyz * sun.y + object_rows[11].xyz * sun.z);
+  float3 warp = float3(fbm(middle_dir * 3.f + seed, 4), fbm(middle_dir * 3.f + seed + 11.f, 4), fbm(middle_dir * 3.f + seed + 23.f, 4));
+  float grow = 1.f + cloud_size_var * (fbm(middle_dir * 1.5f + seed + 31.f, 2) - 0.375f) / 0.375f;
+  float shape_scale = lerp(7.f, cloud_kind_scale > 0.f ? cloud_kind_scale : 7.f, kind) * grow;
+  float weather_shift = 0.f;
+  if(cloud_weather > 0.f && kind > 0.f)
+    {
+    weather_shift = cloud_weather * weather_at(over_dir, middle_dir, seed, sun_model) * kind;
+    edge -= weather_shift;
+    }
+  float dark = cloud_density * light_absorb * edp_shadow * 2.5f * lerp(cloud_opacity, cloud_kind_opacity, kind);
+  float lit = 0.f;
+  [loop]
+  for(int k = 0; k != rays_looks; ++k)
+    {
+    float along = (k + 0.5f) / rays_looks;
+    float3 p = ray * (reach * along * along) - centre;  // nearer looks closer together
+    float r = length(p);
+    float sun_up = dot(p / r, sun);
+    if(sun_up <= 0.01f)
+      continue;  // the night's air: no star's light
+    if(r >= top)
+      {
+      lit += 1.f;
+      continue;
+      }
+    float b = dot(p, sun);
+    float s_out = -b + sqrt(max(b * b - (r * r - top * top), 0.f));
+    float s_in = r < bottom ? -b + sqrt(max(b * b - (r * r - bottom * bottom), 0.f)) : 0.f;
+    s_out = min(s_out, s_in + edp_shadow_reach * (top - bottom));
+    float od = 0.f;
+    if(s_out > s_in)
+      {
+      float span = (s_out - s_in) / 3.f;
+      [unroll]
+      for(int j = 0; j != 3; ++j)
+        od += storm_density(p + sun * (s_in + span * (j + 0.5f)), bottom, top, kind, tower, seed, warp, edge, wind_angle, shape_scale, weather_shift);
+      od *= span / (top - bottom) * dark;
+      }
+    lit += exp(-od);
+    }
+  return lit / rays_looks;
+  }
+
 // the clouds (premultiplied) with the air before them, over the ground the clouds' shadow and the air before it
 float4 air_along(ps_in input, float3 ray, float3 centre, float4 clouds, float cloud_t)
   {
@@ -1329,7 +1399,16 @@ float4 air_along(ps_in input, float3 ray, float3 centre, float4 clouds, float cl
   // the ground: its distance along the ray from the reversed depth, clip.z / clip.w = scene
   float scene = scene_depth.Load(int3(input.pos.xy * cloud_pixel, 0));
   if(scene <= 0.f)
-    return clouds;
+    {
+    // the sky: the shaded air before it darkens it a little (the shafts against the sky)
+    if(rays_sky <= 0.f || edp_shadow <= 0.f || shadow_debug)
+      return clouds;
+    float sky_air = air_most * low * (1.f - exp(-edp_air * air_depth(rays_reach_m, eye_h, length(ray * rays_reach_m - centre) - planet, H, clear_m)));
+    if(sky_air <= 0.002f)
+      return clouds;
+    float sky_dark = rays_sky * rays_strength * sky_air * (1.f - air_lit(ray, centre, sun, rays_reach_m));
+    return float4(clouds.rgb, 1.f - (1.f - clouds.a) * (1.f - sky_dark));
+    }
   float4 clip_ray = frame_rows[269] * ray.x + frame_rows[270] * ray.y + frame_rows[271] * ray.z;
   float4 at_eye = frame_rows[272];
   float apart = scene * clip_ray.w - clip_ray.z;
@@ -1351,7 +1430,9 @@ float4 air_along(ps_in input, float3 ray, float3 centre, float4 clouds, float cl
     return float4(clouds.rgb + behind * float3(shade * 0.8f, 0.f, 0.f), 1.f - behind * (1.f - shade));
   // over the ground's own point: a valley's air no denser than a plateau's
   float haze = air_most * low * near * (1.f - exp(-edp_air * air_depth(t, eye_r - length(g), 0.f, H, clear_m)));
-  return float4(clouds.rgb + behind * haze * air_light, 1.f - behind * (1.f - haze) * (1.f - shade));
+  // the air's light by how much of the way the star lights (light shafts)
+  float shafts = haze > 0.002f && edp_shadow > 0.f ? lerp(1.f - rays_strength, 1.f, air_lit(ray, centre, sun, min(t, rays_reach_m))) : 1.f;
+  return float4(clouds.rgb + behind * haze * air_light * shafts, 1.f - behind * (1.f - haze) * (1.f - shade));
   }
 
 float4 ps_main(ps_in input) : SV_TARGET
