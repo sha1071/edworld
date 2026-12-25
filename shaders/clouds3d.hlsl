@@ -366,7 +366,16 @@ static const float phase_back = -0.2f;     // g of the backward lobe
 static const float phase_back_share = 0.3f;
 static const float phase_amount = 0.6f;    // 0: no phase (as before), 1: all of it
 static const float top_erosion = 0.12f;    // the tops narrower than the floors: cumulus, not columns
-static const float floor_sharpness = 10.f; // the floor's fade, 5 before: flatter floors
+static const float floor_sharpness = 10.f;
+// edworld+ (2026-12-25): the light scattered many times (each octave ms_energy as strong, ms_attn as much taken), the
+// whole times ms_boost (more than 1: a cinematic glow, for the tests); the powder's darker edges (powder_k: how thin a
+// cloud still glows less), powder_amount of it; the sky's light times sky_ambient_gain in the sky's colour
+static const float ms_energy = 0.5f;
+static const float ms_attn = 0.4f;
+static const float ms_boost = 1.3f;
+static const float powder_k = 4.f;
+static const float powder_amount = 0.6f;
+static const float sky_ambient_gain = 2.5f; // the floor's fade, 5 before: flatter floors
 
 // Henyey-Greenstein, relative to an even scattering (1 everywhere)
 float henyey_greenstein(float c, float g)
@@ -537,6 +546,7 @@ float4 clouds_along(ps_in input, float3 ray, float3 centre, out float cloud_t)
   int own_age = 2;
   float t_sum = 0.f;
   float t_weight = 0.f;
+  float sky_light = 0.f;  // edworld+: the sky's light apart from the star's
 
   [loop]
   for(int i = 0; i != steps; ++i, t += step_length)
@@ -617,17 +627,33 @@ float4 clouds_along(ps_in input, float3 ray, float3 centre, out float cloud_t)
       // edworld+: the sun's light through the clouds toward it, three looks along its way (two octaves each, as the
       // storms' own shadow), on the cloudy steps that still show; the sky's light on top of it, so a floor is grey,
       // not black, and the phase toward the sun
-      float sun_t = 1.f;
+      float od_light = 0.f;
       if(taken > 0.02f && clear > 0.03f)
         {
         float span = top - bottom;
         float od = storm_density(from_centre + sun * span * 0.08f, bottom, top, kind, tower, seed, warp, edge, wind_angle, shape_scale, weather_shift) * 0.16f
                    + storm_density(from_centre + sun * span * 0.25f, bottom, top, kind, tower, seed, warp, edge, wind_angle, shape_scale, weather_shift) * 0.25f
                    + storm_density(from_centre + sun * span * 0.6f, bottom, top, kind, tower, seed, warp, edge, wind_angle, shape_scale, weather_shift) * 0.45f;
-        sun_t = exp(-od * cloud_density * light_absorb);
+        od_light = od * cloud_density * light_absorb;
         }
+      // edworld+ (2026-12-25): the light scattered many times inside the cloud (octaves, each weaker, less taken and
+      // rounder in its phase: the cores soft grey, not black), the powder's darker edges facing the light, and the
+      // sky's light apart (its colour after the march, from the game's own sky)
+      float sun_ms = 0.f;
+      float ms_weight = 1.f;
+      float ms_take = 1.f;
+      [unroll]
+      for(int octave = 0; octave != 3; ++octave)
+        {
+        sun_ms += ms_weight * exp(-od_light * ms_take) * lerp(1.f, phase, 1.f - octave * 0.45f);
+        ms_weight *= ms_energy;
+        ms_take *= ms_attn;
+        }
+      sun_ms *= ms_boost / (1.f + ms_energy + ms_energy * ms_energy);
+      float powder = lerp(1.f - exp(-density * powder_k), 1.f, saturate(dot(ray, sun) * 0.5f + 0.5f));
       float sky = cloud_ambient * lerp(0.55f, 1.f, height) * saturate(dot(normal, sun) * 0.5f + 0.6f);
-      light += clear * taken * (day * sun_t * phase * own + sky);
+      light += clear * taken * day * sun_ms * lerp(1.f, powder, powder_amount) * own;
+      sky_light += clear * taken * sky;
       t_sum += clear * taken * t;
       t_weight += clear * taken;
       clear *= 1.f - taken;
@@ -642,6 +668,18 @@ float4 clouds_along(ps_in input, float3 ray, float3 centre, out float cloud_t)
   float strongest = max(max(star.r, star.g), max(star.b, 0.001f));
   star *= max(1.f, cloud_min_light / strongest);
   float3 colour = light * star * tint * cloud_light * frame_rows[90].y * gain;
+  // edworld+: the sky's light in the game's own sky's colour (sky_copy's last mip, the sky alone over its share), as
+  // bright as a cloud lit by the sky would be; without it as before, in the star's light
+  float3 sky_colour = sky_light * star * tint * cloud_light * frame_rows[90].y;
+  if(edp_sky > 0.5f)
+    {
+    uint sky_width, sky_height, sky_levels;
+    sky_copy.GetDimensions(0, sky_width, sky_height, sky_levels);
+    float4 mean = sky_copy.Load(int3(0, 0, sky_levels - 1u));
+    if(mean.a > 0.01f)
+      sky_colour = lerp(sky_colour, sky_light * mean.rgb / mean.a * sky_ambient_gain, saturate(mean.a * 4.f));
+    }
+  colour += sky_colour * gain;
   float weight = game_fade * layer_opacity * shown;
   cloud_t = t_weight > 0.f ? t_sum / t_weight : 0.f;
   return float4(colour * weight, (1.f - clear) * weight);
