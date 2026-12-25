@@ -425,6 +425,7 @@ static const float cu_fill = 0.5f;
 static const float cu_cover_most = 0.5f;  // even the densest groups keep sky between their clouds
 static const float cu_puff_m = 900.f;
 static const float cu_erode = 0.6f;
+static const float cu_shadow_reach_m = 12000.f;  // a low sun's way through their band, at most
 static const float cu_step_m = 450.f;         // the longest step through their band
 static const float cu_fade_from_m = 30000.f;  // the far cumulus thinning out into the haze, from
 static const float cu_fade_to_m = 85000.f;    // to
@@ -1436,6 +1437,43 @@ float cloud_shadow(float3 g, float3 centre, float3 sun, float jitter)
   float dome = cloud_kind_lean > 0.f ? kind : 0.f;
   float eye_height = length(centre) / planet - 1.f;
   float near_weight = cloud_mode >= 1.5f ? 0.f : cloud_mode >= 0.5f ? 1.f : 1.f - smoothstep(cloud_near_from, cloud_near_to, eye_height);
+  float layer_opacity = lerp(cloud_opacity, cloud_kind_opacity, kind);
+  float game_fade = cloud_game_fade >= 0.5f ? frame_rows[126].z : 1.f;
+  // edworld+ (2026-12-25): where clouds_along draws the cumulus (the eye under the layer's top, near), their shadow:
+  // the way toward the sun through their band alone, their own field at shadow_looks points (the slow parts at each,
+  // the cells move with them); the cover from the large shape once, at the middle of that way
+  if(cu_amount > 0.f && near_weight > 0.99f && length(centre) < top)
+    {
+    float band = bottom + cu_depth_m * cu_band_margin;
+    if(gr >= band)
+      return 0.f;
+    float c_in = gr < bottom ? -b + sqrt(max(b * b - (gr * gr - bottom * bottom), 0.f)) : 0.f;
+    float c_out = min(-b + sqrt(max(b * b - (gr * gr - band * band), 0.f)), c_in + cu_shadow_reach_m);
+    if(c_out <= c_in)
+      return 0.f;
+    float3 cm = g + sun * (0.5f * (c_in + c_out));
+    float cm_r = length(cm);
+    float cm_height = saturate((cm_r - bottom) / (top - bottom));
+    float3 cm_dir = normalize(object_rows[9].xyz * cm.x + object_rows[10].xyz * cm.y + object_rows[11].xyz * cm.z);
+    float3 cm_place = blown(cm_dir, wind_angle * lerp(cloud_wind_low, cloud_wind_high, cm_height)) * shape_scale + seed + warp * 3.5f
+                      + float3(0.f, cm_height * 0.4f, 0.f);
+    float cm_head = fbm_head(cm_place);
+    float large = fbm_tail(cm_place, cm_head) - edge - top_erosion * cm_height;
+    float cover = saturate(large * cu_cover_gain + cu_cover_base) * cu_fill;
+    float cu_span = (c_out - c_in) / shadow_looks;
+    float cu_od = 0.f;
+    [loop]
+    for(int k = 0; k != shadow_looks; ++k)
+      {
+      float3 p = g + sun * (c_in + cu_span * (k + jitter));
+      float tall;
+      float4 slow = cu_slow(cu_ground(p, bottom, mean_angle), cover, seed, tall);
+      cu_od += cu_density_look(p, bottom, slow, tall, seed, mean_angle);
+      }
+    cu_od *= cu_span * cloud_density * cu_opacity / cu_depth_m;
+    // as dark as the cloud is opaque seen from under it at clouds_shadow 2, deeper or lighter around it
+    return shadow_darkest * (1.f - exp(-cu_od * edp_shadow * 0.5f)) * saturate(sun_up * 6.f) * game_fade;
+    }
   float span = (s_out - s_in) / shadow_looks;
   float od = 0.f;
   [loop]
@@ -1476,8 +1514,6 @@ float cloud_shadow(float3 g, float3 centre, float3 sun, float jitter)
     od += density * density * profile * eye * lerp(tower, 1.f, stormy);
     }
   od *= span / (top - bottom) * cloud_density;
-  float layer_opacity = lerp(cloud_opacity, cloud_kind_opacity, kind);
-  float game_fade = cloud_game_fade >= 0.5f ? frame_rows[126].z : 1.f;
   // clouds_shadow scales the clouds' density for their shadow (2026-12-24: 1 too faint), the darkest shadow_darkest
   return shadow_darkest * (1.f - exp(-od * edp_shadow * 2.5f * layer_opacity)) * saturate(sun_up * 6.f) * game_fade;
   }
